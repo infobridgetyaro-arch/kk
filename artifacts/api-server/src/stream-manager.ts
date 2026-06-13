@@ -1,4 +1,4 @@
-Import { ChildProcess, spawn } from "child_process";
+import { ChildProcess, spawn } from "child_process";
 import fs from "fs";
 import path from "path";
 import { storage } from "./storage";
@@ -132,7 +132,6 @@ function buildMeshGradientBg(scaleW: number, scaleH: number, fps: number, videoI
 
   return parts;
 }
-
 
 function findFont(): string {
   const candidates = [
