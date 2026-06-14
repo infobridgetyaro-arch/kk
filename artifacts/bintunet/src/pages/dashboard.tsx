@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -7,7 +7,6 @@ import { useWebSocket } from "@/hooks/use-websocket";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
 import { StreamCard } from "@/components/stream-card";
-import { SubscriberWidget } from "@/components/subscriber-widget";
 import { Plus, Radio, LogOut, Wifi, WifiOff, Link, Copy, RefreshCw, X, Tv2 } from "lucide-react";
 import type { StreamConfig } from "@/types/schema";
 
@@ -123,7 +122,6 @@ export default function Dashboard() {
   const { isConnected, subscribe } = useWebSocket();
   const [streams, setStreams] = useState<StreamConfig[]>([]);
   const [streamLogs, setStreamLogs] = useState<Record<string, string[]>>({});
-  const [pendingOverlay, setPendingOverlay] = useState<Record<string, boolean>>({});
   const [showInvite, setShowInvite] = useState(false);
 
   const fetchStreams = useCallback(async () => {
@@ -154,12 +152,7 @@ export default function Dashboard() {
         );
       }
     });
-    const unsubPending = subscribe("overlay_pending", (msg) => {
-      if (msg.streamId) {
-        setPendingOverlay((prev) => ({ ...prev, [msg.streamId!]: true }));
-      }
-    });
-    return () => { unsubLog(); unsubStatus(); unsubPending(); };
+    return () => { unsubLog(); unsubStatus(); };
   }, [subscribe]);
 
   const addStream = async () => {
@@ -185,33 +178,12 @@ export default function Dashboard() {
     }
   };
 
-  const debounceTimers = useRef<Record<string, NodeJS.Timeout>>({});
-  const overlayTextFields = ["overlayChannelName", "overlayHeadline", "overlayTickerText", "youtubeChannelId"];
-
   const updateStream = async (id: string, data: Partial<StreamConfig>) => {
     setStreams((prev) => prev.map((s) => (s.id === id ? { ...s, ...data } : s)));
-
-    const isOverlayText = Object.keys(data).some((k) => overlayTextFields.includes(k));
-    const stream = streams.find((s) => s.id === id);
-    const isLive = stream?.status === "streaming" || stream?.status === "reconnecting";
-
-    if (isOverlayText && isLive) {
-      const key = `${id}-overlay`;
-      if (debounceTimers.current[key]) clearTimeout(debounceTimers.current[key]);
-      debounceTimers.current[key] = setTimeout(async () => {
-        try { await apiRequest("PATCH", `/api/streams/${id}`, data); } catch {}
-      }, 1500);
-    } else {
-      try { await apiRequest("PATCH", `/api/streams/${id}`, data); } catch {}
-    }
-  };
-
-  const clearPending = (id: string) => {
-    setPendingOverlay((prev) => { const n = { ...prev }; delete n[id]; return n; });
+    try { await apiRequest("PATCH", `/api/streams/${id}`, data); } catch {}
   };
 
   const startStream = async (id: string) => {
-    clearPending(id);
     try {
       await apiRequest("POST", `/api/streams/${id}/start`);
       setStreams((prev) => prev.map((s) => (s.id === id ? { ...s, status: "streaming" } : s)));
@@ -232,7 +204,6 @@ export default function Dashboard() {
   };
 
   const restartStream = async (id: string) => {
-    clearPending(id);
     try {
       await apiRequest("POST", `/api/streams/${id}/restart`);
       setStreams((prev) => prev.map((s) => (s.id === id ? { ...s, status: "reconnecting" } : s)));
@@ -268,7 +239,6 @@ export default function Dashboard() {
       {showInvite && <InviteModal onClose={() => setShowInvite(false)} />}
 
       {/* Draggable floating subscriber count widget */}
-      <SubscriberWidget streams={streams} />
 
       <header className="sticky top-0 z-40 border-b bg-card/90 backdrop-blur-md">
         <div className="max-w-5xl mx-auto px-4 py-2 flex items-center justify-between gap-2">
@@ -284,9 +254,6 @@ export default function Dashboard() {
             </div>
             <div className="leading-none">
               <h1 className="text-base font-black tracking-tight text-foreground">BintuNet</h1>
-              <p className="text-[10px] text-muted-foreground font-medium tracking-widest uppercase leading-tight mt-px">
-                Control Room
-              </p>
             </div>
           </div>
 
@@ -388,7 +355,6 @@ export default function Dashboard() {
                 onUpdate={updateStream}
                 onToggleMute={toggleMute}
                 index={i}
-                pendingOverlay={!!pendingOverlay[stream.id]}
               />
             ))}
           </div>

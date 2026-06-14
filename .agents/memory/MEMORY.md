@@ -1,2 +1,2 @@
 - [BintuNet port](bintunet-port.md) — no OpenAPI/DB; direct fetch + in-memory; WebSocket needs `/ws` in artifact.toml paths.
-- [Overlay system](overlay-system.md) — schema, storage defaults, FFmpeg filters, and control room UI all need sync when adding new overlay fields.
+- [Overlay removed](overlay-removed.md) — all overlay code was fully stripped; StreamConfig is now a lean 13-field type with no overlay fields.
