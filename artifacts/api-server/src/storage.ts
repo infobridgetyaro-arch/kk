@@ -88,6 +88,7 @@ export class MemStorage implements IStorage {
       adPosition: data.adPosition || "bottom-center",
       adCtaLabel: data.adCtaLabel || "LEARN MORE",
       adCountdown: data.adCountdown ?? 0,
+      overlayLayout: data.overlayLayout || "classic",
     };
     this.streams.set(id, stream);
     return stream;

@@ -12,6 +12,7 @@ import {
   getMessageTextFilePath, getSubBoxTextFilePath,
   getChatTextFilePath, getChatNameTextFilePath,
   getAdTextFilePath, getAdSubTextFilePath, getAdCtaFilePath,
+  getViewerBoxTextFilePath, getSubCountTextFilePath, getSubGainTextFilePath,
   startLiveCountPolling,
 } from "./youtube-counter";
 import type { WebSocket } from "ws";
@@ -201,10 +202,179 @@ function getLogoAlphaExpr(animation: string): string {
   }
 }
 
+function buildBintuNetOverlay(stream: StreamConfig, W: number, H: number, fontEsc: string, useTextfile: boolean): string[] {
+  const parts: string[] = [];
+  const margin = Math.round(W * 0.018);
+
+  // ─── TOP-LEFT: LIVE badge + viewer count ─────────────────────────────────
+  const liveH = Math.round(H * 0.042);
+  const liveFont = Math.max(11, Math.round(liveH * 0.58));
+  const livePad = Math.max(2, Math.round((liveH - liveFont) / 2));
+  const liveBadgeW = Math.round(liveFont * 3.2);
+  const liveX = margin;
+  const liveY = Math.round(H * 0.03);
+  parts.push(`drawbox=x=${liveX}:y=${liveY}:w=${liveBadgeW}:h=${liveH}:color=0xDD0000@1:t=fill`);
+  parts.push(`drawtext=fontfile='${fontEsc}':text='LIVE':fontcolor=white:fontsize=${liveFont}:x=${liveX + Math.round((liveBadgeW - liveFont * 2.3) / 2)}:y=${liveY + livePad}`);
+
+  const eyeW = Math.round(liveFont * 1.3);
+  const eyeH = Math.round(liveFont * 0.78);
+  const eyeX = liveX + liveBadgeW + Math.round(W * 0.01);
+  const eyeY = liveY + Math.round((liveH - eyeH) / 2);
+  parts.push(`drawbox=x=${eyeX}:y=${eyeY}:w=${eyeW}:h=${eyeH}:color=0xFFFFFF@0.88:t=fill`);
+  const pupilR = Math.round(eyeH * 0.40);
+  parts.push(`drawbox=x=${eyeX + Math.round((eyeW - pupilR) / 2)}:y=${eyeY + Math.round((eyeH - pupilR) / 2)}:w=${pupilR}:h=${pupilR}:color=0x111111@1:t=fill`);
+  if (useTextfile) {
+    const viewerPath = escapeTextfilePath(getViewerBoxTextFilePath(stream.id));
+    parts.push(`drawtext=fontfile='${fontEsc}':textfile='${viewerPath}':reload=1:fontcolor=white:fontsize=${liveFont}:x=${eyeX + eyeW + Math.round(W * 0.006)}:y=${liveY + livePad}:shadowcolor=black@0.7:shadowx=1:shadowy=1`);
+  }
+
+  // ─── TOP-RIGHT: YouTube icon + channel name branding ─────────────────────
+  const brandFont = Math.max(13, Math.round(H * 0.035));
+  const ytIconSz = Math.round(brandFont * 1.5);
+  const channelName = escapeDrawtext((stream as any).overlayChannelName || "BINTUNET");
+  const estimatedTextW = Math.round(channelName.length * brandFont * 0.60);
+  const totalBrandW = ytIconSz + Math.round(W * 0.008) + estimatedTextW;
+  const brandAreaX = W - margin - totalBrandW;
+  const ytIconY = liveY + Math.round((liveH - ytIconSz) / 2);
+  parts.push(`drawbox=x=${brandAreaX}:y=${ytIconY}:w=${ytIconSz}:h=${ytIconSz}:color=0xFF0000@1:t=fill`);
+  parts.push(`drawbox=x=${brandAreaX + Math.round(ytIconSz * 0.36)}:y=${ytIconY + Math.round(ytIconSz * 0.22)}:w=${Math.round(ytIconSz * 0.40)}:h=${Math.round(ytIconSz * 0.56)}:color=0xFFFFFF@1:t=fill`);
+  const brandTextX = brandAreaX + ytIconSz + Math.round(W * 0.008);
+  const brandY = liveY + Math.round((liveH - brandFont) / 2);
+  parts.push(`drawtext=fontfile='${fontEsc}':text='${channelName}':fontcolor=white:fontsize=${brandFont}:x=${brandTextX}:y=${brandY}:shadowcolor=black@0.8:shadowx=2:shadowy=2`);
+
+  // ─── LEFT: Chat message cards ─────────────────────────────────────────────
+  if ((stream as any).chatEnabled) {
+    const chatMax = Math.min((stream as any).chatMaxMessages || 4, 4);
+    const cardW = Math.round(W * 0.33);
+    const cardH = Math.round(H * 0.118);
+    const cardGap = Math.round(H * 0.018);
+    const cardX = margin;
+    const cardStartY = Math.round(H * 0.115);
+    const avatarSz = Math.round(cardH * 0.42);
+    const cardPad = Math.round(cardW * 0.042);
+    const nameFont = Math.max(9, Math.round(cardH * 0.225));
+    const msgFont = Math.max(8, Math.round(cardH * 0.195));
+    const avatarColors = ["0x4A90D9", "0x27AE60", "0xE74C3C", "0x8E44AD"];
+    if (useTextfile) {
+      for (let i = 0; i < chatMax; i++) {
+        const cy = cardStartY + i * (cardH + cardGap);
+        parts.push(`drawbox=x=${cardX + 3}:y=${cy + 3}:w=${cardW}:h=${cardH}:color=0x000000@0.22:t=fill`);
+        parts.push(`drawbox=x=${cardX}:y=${cy}:w=${cardW}:h=${cardH}:color=0xFFFFFF@0.94:t=fill`);
+        const avX = cardX + cardPad;
+        const avY = cy + Math.round((cardH - avatarSz) / 2);
+        parts.push(`drawbox=x=${avX}:y=${avY}:w=${avatarSz}:h=${avatarSz}:color=${avatarColors[i % 4]}@1:t=fill`);
+        const textX = avX + avatarSz + Math.round(cardW * 0.028);
+        const nameY = cy + Math.round(cardH * 0.18);
+        parts.push(`drawtext=fontfile='${fontEsc}':textfile='${escapeTextfilePath(getChatNameTextFilePath(stream.id, i))}':reload=1:fontcolor=0x111122:fontsize=${nameFont}:x=${textX}:y=${nameY}`);
+        parts.push(`drawtext=fontfile='${fontEsc}':textfile='${escapeTextfilePath(getChatTextFilePath(stream.id, i))}':reload=1:fontcolor=0x333344:fontsize=${msgFont}:x=${textX}:y=${nameY + nameFont + Math.round(cardH * 0.07)}`);
+      }
+    }
+  }
+
+  // ─── BOTTOM-RIGHT: Subscriber count card ─────────────────────────────────
+  const tickerH = Math.round(H * 0.060);
+  const ltH = Math.round(H * 0.108);
+  if ((stream as any).subBoxEnabled && stream.youtubeChannelId) {
+    const subCardW = Math.round(W * 0.24);
+    const subCardH = Math.round(H * 0.165);
+    const subCardX = W - subCardW - margin;
+    const subCardY = H - tickerH - ltH - subCardH - Math.round(H * 0.016);
+    parts.push(`drawbox=x=${subCardX + 4}:y=${subCardY + 4}:w=${subCardW}:h=${subCardH}:color=0x000000@0.18:t=fill`);
+    parts.push(`drawbox=x=${subCardX}:y=${subCardY}:w=${subCardW}:h=${subCardH}:color=0xFFFFFF@0.97:t=fill`);
+    const subLabelFont = Math.max(7, Math.round(subCardH * 0.14));
+    parts.push(`drawtext=fontfile='${fontEsc}':text='Subscribers':fontcolor=0x666677:fontsize=${subLabelFont}:x=${subCardX + Math.round(subCardW * 0.28)}:y=${subCardY + Math.round(subCardH * 0.08)}`);
+    const ytSz = Math.round(subCardH * 0.30);
+    const ytX = subCardX + Math.round(subCardW * 0.07);
+    const ytY = subCardY + Math.round(subCardH * 0.28);
+    parts.push(`drawbox=x=${ytX}:y=${ytY}:w=${ytSz}:h=${ytSz}:color=0xFF0000@1:t=fill`);
+    parts.push(`drawbox=x=${ytX + Math.round(ytSz * 0.34)}:y=${ytY + Math.round(ytSz * 0.22)}:w=${Math.round(ytSz * 0.40)}:h=${Math.round(ytSz * 0.56)}:color=white@1:t=fill`);
+    const subNumFont = Math.max(14, Math.round(subCardH * 0.30));
+    const subNumX = ytX + ytSz + Math.round(subCardW * 0.06);
+    if (useTextfile) {
+      parts.push(`drawtext=fontfile='${fontEsc}':textfile='${escapeTextfilePath(getSubCountTextFilePath(stream.id))}':reload=1:fontcolor=0x111122:fontsize=${subNumFont}:x=${subNumX}:y=${ytY}`);
+      const gainFont = Math.max(7, Math.round(subCardH * 0.14));
+      parts.push(`drawtext=fontfile='${fontEsc}':textfile='${escapeTextfilePath(getSubGainTextFilePath(stream.id))}':reload=1:fontcolor=0x22AA44:fontsize=${gainFont}:x=${subNumX}:y=${subCardY + Math.round(subCardH * 0.77)}`);
+    }
+  }
+
+  // ─── LOWER THIRD BAR ─────────────────────────────────────────────────────
+  const ltY = H - tickerH - ltH;
+  parts.push(`drawbox=x=0:y=${ltY}:w=${W}:h=${ltH}:color=0x080808@0.95:t=fill`);
+  const tagFont = Math.max(8, Math.round(ltH * 0.30));
+  const tagPadH = Math.round(tagFont * 0.45);
+  const tagPadW = Math.round(tagFont * 0.65);
+  const tagLabel = escapeDrawtext((stream as any).overlayChannelName ? `${(stream as any).overlayChannelName} LIVE` : "BINTUNET LIVE");
+  const tagW = Math.round(tagLabel.replace(/\\\w/g, "x").length * tagFont * 0.62) + tagPadW * 2;
+  const tagH = tagFont + tagPadH * 2;
+  const tagX = margin;
+  const tagY = ltY + Math.round((ltH - tagH) / 2);
+  parts.push(`drawbox=x=${tagX}:y=${tagY}:w=${tagW}:h=${tagH}:color=0xDD0000@1:t=fill`);
+  parts.push(`drawtext=fontfile='${fontEsc}':text='${tagLabel}':fontcolor=white:fontsize=${tagFont}:x=${tagX + tagPadW}:y=${tagY + tagPadH}`);
+  const barX = tagX + tagW + Math.round(W * 0.010);
+  const barW = Math.round(W * 0.010);
+  const barH = ltH - Math.round(ltH * 0.18);
+  const barY = ltY + Math.round(ltH * 0.09);
+  parts.push(`drawbox=x=${barX}:y=${barY}:w=${barW}:h=${barH}:color=0xDD0000@0.95:t=fill`);
+  parts.push(`drawbox=x=${barX + barW + Math.round(W * 0.005)}:y=${barY}:w=${Math.round(barW * 0.65)}:h=${barH}:color=0xDD0000@0.55:t=fill`);
+  const headlineFont = Math.max(13, Math.round(ltH * 0.50));
+  const headlineX = barX + barW * 2 + Math.round(W * 0.022);
+  const headlineY = ltY + Math.round((ltH - headlineFont) / 2);
+  if (useTextfile) {
+    parts.push(`drawtext=fontfile='${fontEsc}':textfile='${escapeTextfilePath(getHeadlineTextFilePath(stream.id))}':reload=1:fontcolor=white:fontsize=${headlineFont}:x=${headlineX}:y=${headlineY}`);
+  } else {
+    parts.push(`drawtext=fontfile='${fontEsc}':text='${escapeDrawtext(stream.overlayHeadline || "LIVE NOW")}':fontcolor=white:fontsize=${headlineFont}:x=${headlineX}:y=${headlineY}`);
+  }
+
+  // ─── TICKER BAR ──────────────────────────────────────────────────────────
+  const tickerY = H - tickerH;
+  const tickerBg = hexToFFmpeg(stream.overlayTickerColor || "#0a0a1e");
+  parts.push(`drawbox=x=0:y=${tickerY}:w=${W}:h=${tickerH}:color=${tickerBg}@0.97:t=fill`);
+  const tickerFont = Math.max(8, Math.round(tickerH * 0.46));
+  const tickerTextY = tickerY + Math.round((tickerH - tickerFont) / 2);
+  const speed = stream.overlayTickerSpeed || 80;
+  if (useTextfile) {
+    parts.push(`drawtext=fontfile='${fontEsc}':textfile='${escapeTextfilePath(getTickerTextFilePath(stream.id))}':reload=1:fontcolor=white:fontsize=${tickerFont}:x=w-mod(t*${speed}\\,w+tw):y=${tickerTextY}`);
+  } else if (stream.overlayTickerText) {
+    parts.push(`drawtext=fontfile='${fontEsc}':text='${escapeDrawtext(stream.overlayTickerText)}':fontcolor=white:fontsize=${tickerFont}:x=w-mod(t*${speed}\\,w+tw):y=${tickerTextY}`);
+  }
+  // "LATEST NEWS" badge rendered ON TOP of scrolling text
+  const newsBadgeFont = Math.max(7, Math.round(tickerH * 0.42));
+  const newsBadgePadH = Math.round(newsBadgeFont * 0.30);
+  const newsBadgePadW = Math.round(newsBadgeFont * 0.52);
+  const newsBadgeW = Math.round(newsBadgeFont * 6.6) + newsBadgePadW * 2;
+  const newsBadgeH = newsBadgeFont + newsBadgePadH * 2;
+  const newsBadgeX = Math.round(W * 0.012);
+  const newsBadgeY = tickerY + Math.round((tickerH - newsBadgeH) / 2);
+  parts.push(`drawbox=x=${newsBadgeX}:y=${newsBadgeY}:w=${newsBadgeW}:h=${newsBadgeH}:color=0xDD0000@1:t=fill`);
+  parts.push(`drawtext=fontfile='${fontEsc}':text='LATEST NEWS':fontcolor=white:fontsize=${newsBadgeFont}:x=${newsBadgeX + newsBadgePadW}:y=${newsBadgeY + newsBadgePadH}`);
+  // Right side: "LIVE" badge + elapsed timer
+  const rtLiveFont = Math.max(7, Math.round(tickerH * 0.40));
+  const rtLivePadH = Math.round(rtLiveFont * 0.30);
+  const rtLivePadW = Math.round(rtLiveFont * 0.52);
+  const rtLiveW = Math.round(rtLiveFont * 2.6) + rtLivePadW * 2;
+  const rtLiveH = rtLiveFont + rtLivePadH * 2;
+  const timerFont = Math.max(7, Math.round(tickerH * 0.42));
+  const timerEstW = Math.round(timerFont * 5.0);
+  const rtLiveX = W - margin - timerEstW - Math.round(W * 0.010) - rtLiveW;
+  const rtLiveY = tickerY + Math.round((tickerH - rtLiveH) / 2);
+  parts.push(`drawbox=x=${rtLiveX}:y=${rtLiveY}:w=${rtLiveW}:h=${rtLiveH}:color=0xDD0000@1:t=fill`);
+  parts.push(`drawtext=fontfile='${fontEsc}':text='LIVE':fontcolor=white:fontsize=${rtLiveFont}:x=${rtLiveX + rtLivePadW}:y=${rtLiveY + rtLivePadH}`);
+  const timerX = rtLiveX + rtLiveW + Math.round(W * 0.008);
+  const timerY = tickerY + Math.round((tickerH - timerFont) / 2);
+  parts.push(`drawtext=fontfile='${fontEsc}':text='%{pts\\:hms}':fontcolor=white:fontsize=${timerFont}:x=${timerX}:y=${timerY}`);
+
+  return parts;
+}
+
 function buildOverlayFilter(stream: StreamConfig, scaleW: number, scaleH: number, useTextfile: boolean): string {
   const font = findFont();
   const fontEsc = font.replace(/\\/g, "\\\\").replace(/:/g, "\\:");
   const parts: string[] = [];
+
+  // Dispatch to BintuNet Live layout
+  if ((stream as any).overlayLayout === "bintunet-live") {
+    return buildBintuNetOverlay(stream, scaleW, scaleH, fontEsc, useTextfile).join(",");
+  }
 
   const bannerH = Math.round(scaleH * 0.08);
   const tickerH = Math.round(scaleH * 0.06);
@@ -855,6 +1025,7 @@ function buildFFmpegArgs(
   args.push("-threads", "2");
 
   const hasOverlayText = stream.overlayEnabled && (
+    (stream as any).overlayLayout === "bintunet-live" ||
     stream.overlayChannelName || stream.overlayHeadline || stream.overlayTickerText ||
     (stream.overlayLiveCount && stream.youtubeChannelId) ||
     ((stream as any).overlayQrEnabled && (stream as any).overlayQrLabel) ||
@@ -1032,7 +1203,7 @@ export async function startStream(streamId: string) {
   }
   sendStatus(streamId, "reconnecting");
 
-  if ((stream.overlayLiveCount || (stream as any).subBoxEnabled || (stream as any).chatEnabled || (stream as any).subBoxStyle === "recent-activity") && stream.youtubeChannelId) {
+  if ((stream.overlayLiveCount || (stream as any).subBoxEnabled || (stream as any).chatEnabled || (stream as any).subBoxStyle === "recent-activity" || (stream as any).overlayLayout === "bintunet-live") && stream.youtubeChannelId) {
     startLiveCountPolling();
   }
 

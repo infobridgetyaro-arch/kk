@@ -51,6 +51,7 @@ export type OverlayConfig = {
   adPosition: "top-left" | "top-right" | "center" | "bottom-left" | "bottom-right" | "bottom-center";
   adCtaLabel: string;
   adCountdown: number;
+  overlayLayout: "classic" | "bintunet-live";
 };
 
 export type StreamConfig = OverlayConfig & {

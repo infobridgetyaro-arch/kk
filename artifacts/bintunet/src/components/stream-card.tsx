@@ -546,6 +546,54 @@ export function StreamCard({ stream, logs, onStart, onStop, onRestart, onDelete,
                   </p>
                 )}
 
+                {/* BintuNet Live Preset */}
+                <div className="rounded-lg border border-red-500/30 bg-red-950/20 p-3 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-red-400 flex items-center gap-1.5">
+                      <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />
+                      BintuNet Live Layout
+                    </span>
+                    {stream.overlayLayout === "bintunet-live" && (
+                      <Badge className="text-[10px] bg-red-600 text-white border-0">Active</Badge>
+                    )}
+                  </div>
+                  <p className="text-[10px] text-muted-foreground leading-relaxed">
+                    Al Jazeera–style broadcast overlay: LIVE badge + viewers (top-left), branding (top-right), chat cards (left), subscriber card (bottom-right), lower-third + scrolling ticker.
+                  </p>
+                  <div className="flex gap-2 flex-wrap">
+                    <Button
+                      size="sm"
+                      variant={stream.overlayLayout === "bintunet-live" ? "default" : "outline"}
+                      className={`text-xs h-7 ${stream.overlayLayout === "bintunet-live" ? "bg-red-600 hover:bg-red-700 text-white border-0" : "border-red-500/40 text-red-400 hover:bg-red-950/40"}`}
+                      onClick={() => onUpdate(stream.id, {
+                        overlayLayout: "bintunet-live",
+                        overlayEnabled: true,
+                        chatEnabled: true,
+                        chatMaxMessages: 4,
+                        subBoxEnabled: true,
+                        overlayLiveCount: true,
+                        overlayTickerText: stream.overlayTickerText || "Subscribe and hit the bell icon to stay updated • Follow us on social media • Stay tuned for more",
+                        overlayHeadline: stream.overlayHeadline || "LIVE NOW",
+                        overlayChannelName: stream.overlayChannelName || "BINTUNET",
+                      })}
+                      data-testid={`button-preset-bintunet-${stream.id}`}
+                    >
+                      {stream.overlayLayout === "bintunet-live" ? "✓ BintuNet Live Active" : "Apply BintuNet Live"}
+                    </Button>
+                    {stream.overlayLayout === "bintunet-live" && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="text-xs h-7 text-muted-foreground"
+                        onClick={() => onUpdate(stream.id, { overlayLayout: "classic" })}
+                        data-testid={`button-preset-classic-${stream.id}`}
+                      >
+                        Switch to Classic
+                      </Button>
+                    )}
+                  </div>
+                </div>
+
                 {/* Overlay Preview */}
                 <div
                   className="relative rounded-lg overflow-hidden border"
@@ -570,6 +618,69 @@ export function StreamCard({ stream, logs, onStart, onStop, onRestart, onDelete,
                     </div>
                   </div>
 
+                  {stream.overlayLayout === "bintunet-live" ? (
+                    <>
+                      {/* BintuNet Live preview overlay */}
+                      {/* Top-left: LIVE badge + eye + viewer count */}
+                      <div className="absolute top-1.5 left-1.5 flex items-center gap-1">
+                        <div className="bg-red-600 text-white text-[5px] font-black px-1 py-0.5 rounded-sm">LIVE</div>
+                        <div className="flex items-center gap-0.5">
+                          <div className="w-2.5 h-2 bg-white/80 rounded-sm flex items-center justify-center">
+                            <div className="w-1 h-1 bg-gray-900 rounded-full" />
+                          </div>
+                          <span className="text-white text-[5px] font-bold drop-shadow">{viewerCount || "0"}</span>
+                        </div>
+                      </div>
+                      {/* Top-right: YouTube icon + branding */}
+                      <div className="absolute top-1.5 right-1.5 flex items-center gap-0.5">
+                        <div className="w-3 h-2 bg-red-600 rounded-[1px] flex items-center justify-center">
+                          <div className="border-t-[2px] border-b-[2px] border-l-[3px] border-transparent border-l-white" />
+                        </div>
+                        <span className="text-white text-[5px] font-black tracking-wide drop-shadow">{stream.overlayChannelName || "BINTUNET"}</span>
+                      </div>
+                      {/* Left chat cards (3 mini cards) */}
+                      <div className="absolute left-1.5 flex flex-col gap-0.5" style={{ top: "14%", width: "32%" }}>
+                        {["Chat message 1", "Chat message 2", "Chat message 3"].map((_, i) => (
+                          <div key={i} className="bg-white/90 rounded-[1px] flex items-center gap-0.5 px-0.5 py-0.5">
+                            <div className={`w-2 h-2 rounded-[1px] shrink-0 ${["bg-blue-400","bg-green-500","bg-red-400"][i]}`} />
+                            <div className="flex flex-col gap-px overflow-hidden">
+                              <div className="h-[3px] bg-gray-800/60 rounded-full w-6" />
+                              <div className="h-[2px] bg-gray-500/50 rounded-full w-9" />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                      {/* Bottom-right: subscriber card */}
+                      <div className="absolute right-1.5 bg-white/95 rounded-[1px] p-1 flex flex-col items-start gap-0.5" style={{ bottom: "18%", width: "22%" }}>
+                        <div className="text-[4px] text-gray-500 font-medium">Subscribers</div>
+                        <div className="flex items-center gap-0.5">
+                          <div className="w-2 h-1.5 bg-red-600 rounded-[1px] flex items-center justify-center">
+                            <div className="border-t-[1px] border-b-[1px] border-l-[2px] border-transparent border-l-white scale-75" />
+                          </div>
+                          <span className="text-[5px] font-black text-gray-900">{liveCount || "—"}</span>
+                        </div>
+                        <div className="text-[4px] text-green-600 font-medium">+0 today</div>
+                      </div>
+                      {/* Lower third */}
+                      <div className="absolute left-0 right-0 bg-black/95 flex items-center gap-1 px-1.5" style={{ bottom: "8%", height: "10%" }}>
+                        <div className="bg-red-600 text-white text-[4px] font-black px-1 py-0.5 rounded-[1px] whitespace-nowrap shrink-0">
+                          {stream.overlayChannelName || "BINTUNET"} LIVE
+                        </div>
+                        <div className="w-0.5 h-full bg-red-600/80 shrink-0" />
+                        <span className="text-white text-[5px] font-semibold truncate">{stream.overlayHeadline || "LIVE NOW"}</span>
+                      </div>
+                      {/* Ticker bar */}
+                      <div className="absolute left-0 right-0 bottom-0 flex items-center gap-1 px-1" style={{ height: "8%", background: stream.overlayTickerColor || "#0a0a1e" }}>
+                        <div className="bg-red-600 text-white text-[4px] font-black px-1 py-px rounded-[1px] shrink-0">LATEST NEWS</div>
+                        <div className="flex-1 overflow-hidden">
+                          <span className="text-white text-[4px] whitespace-nowrap">{stream.overlayTickerText || "Latest news ticker"}</span>
+                        </div>
+                        <div className="bg-red-600 text-white text-[4px] font-black px-1 py-px rounded-[1px] shrink-0">LIVE</div>
+                        <span className="text-white text-[4px] font-mono shrink-0">00:00:00</span>
+                      </div>
+                    </>
+                  ) : (
+                    <>
                   {stream.overlayLogoPath && (
                     <div className={`absolute ${
                       stream.overlayLogoPosition === "top-left" ? "top-2 left-2" :
@@ -627,9 +738,10 @@ export function StreamCard({ stream, logs, onStart, onStop, onRestart, onDelete,
                       ) : null}
                     </div>
                   )}
+                    </>
+                  )}
 
-                  {/* Social handle bar — bottom centre */}
-                  {stream.overlaySocialEnabled && stream.overlaySocialHandle && (
+                  {stream.overlayLayout !== "bintunet-live" && stream.overlaySocialEnabled && stream.overlaySocialHandle && (
                     <div className="absolute bottom-6 left-1/2 -translate-x-1/2">
                       <div className="flex items-center gap-1 bg-black/80 px-2 py-0.5 rounded text-[6px] text-slate-300 whitespace-nowrap">
                         <span className="text-blue-400">FB</span>
@@ -643,7 +755,7 @@ export function StreamCard({ stream, logs, onStart, onStop, onRestart, onDelete,
                     </div>
                   )}
 
-                  {stream.overlayTickerText && (
+                  {stream.overlayLayout !== "bintunet-live" && stream.overlayTickerText && (
                     <div
                       className="absolute bottom-0 left-0 right-0 px-2 py-0.5 text-[7px] text-white overflow-hidden whitespace-nowrap"
                       style={{ backgroundColor: overlayPreviewStyle.tickerColor + "E6" }}

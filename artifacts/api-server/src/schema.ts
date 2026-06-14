@@ -53,6 +53,7 @@ export const overlayConfigSchema = z.object({
   adPosition: z.enum(["top-left", "top-right", "center", "bottom-left", "bottom-right", "bottom-center"]).default("bottom-center"),
   adCtaLabel: z.string().default("LEARN MORE"),
   adCountdown: z.number().default(0),
+  overlayLayout: z.enum(["classic", "bintunet-live"]).default("classic"),
 });
 
 export type OverlayConfig = z.infer<typeof overlayConfigSchema>;

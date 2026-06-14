@@ -7,6 +7,8 @@ if (!fs.existsSync(tmpDir)) fs.mkdirSync(tmpDir, { recursive: true });
 
 const liveCountCache = new Map<string, { subs: string; viewers: string; lastFetch: number }>();
 const liveChatIdCache = new Map<string, { chatId: string; nextPageToken: string | null; messages: ChatMessage[]; lastFetch: number }>();
+const subBaselineMap = new Map<string, number>();
+const subGainCache = new Map<string, string>();
 let pollingInterval: NodeJS.Timeout | null = null;
 
 export interface ChatMessage {
@@ -26,19 +28,23 @@ function truncate(text: string, max: number): string {
   return text.length > max ? text.slice(0, max - 1) + "…" : text;
 }
 
-async function fetchYouTubeStats(channelId: string): Promise<{ subs: string | null; viewers: string | null; videoId: string | null }> {
+async function fetchYouTubeStats(channelId: string): Promise<{ subs: string | null; viewers: string | null; videoId: string | null; rawSubs: number | null }> {
   const apiKey = process.env.GOOGLE_API_KEY;
-  if (!apiKey) return { subs: null, viewers: null, videoId: null };
+  if (!apiKey) return { subs: null, viewers: null, videoId: null, rawSubs: null };
 
   try {
     const chanRes = await fetch(
       `https://www.googleapis.com/youtube/v3/channels?part=statistics&id=${encodeURIComponent(channelId)}&key=${apiKey}`
     );
     let subs: string | null = null;
+    let rawSubs: number | null = null;
     if (chanRes.ok) {
       const data = await chanRes.json() as any;
       const subCount = data.items?.[0]?.statistics?.subscriberCount;
-      if (subCount !== undefined) subs = formatCount(parseInt(subCount, 10));
+      if (subCount !== undefined) {
+        rawSubs = parseInt(subCount, 10);
+        subs = formatCount(rawSubs);
+      }
     }
 
     let viewers: string | null = null;
@@ -61,9 +67,9 @@ async function fetchYouTubeStats(channelId: string): Promise<{ subs: string | nu
       }
     }
 
-    return { subs, viewers, videoId };
+    return { subs, viewers, videoId, rawSubs };
   } catch {
-    return { subs: null, viewers: null, videoId: null };
+    return { subs: null, viewers: null, videoId: null, rawSubs: null };
   }
 }
 
@@ -137,6 +143,12 @@ export function getAdSubTextFilePath(streamId: string): string {
 export function getAdCtaFilePath(streamId: string): string {
   return path.join(tmpDir, `adcta_${streamId}.txt`);
 }
+export function getSubCountTextFilePath(streamId: string): string {
+  return path.join(tmpDir, `subcount_${streamId}.txt`);
+}
+export function getSubGainTextFilePath(streamId: string): string {
+  return path.join(tmpDir, `subgain_${streamId}.txt`);
+}
 
 // ── Write helpers ──────────────────────────────────────────────────────────
 
@@ -170,6 +182,8 @@ export function writeOverlayTextFiles(streamId: string) {
   safeWrite(getAdTextFilePath(streamId), (stream as any).adText || "");
   safeWrite(getAdSubTextFilePath(streamId), (stream as any).adSubText || "");
   safeWrite(getAdCtaFilePath(streamId), (stream as any).adCtaLabel || "");
+  safeWrite(getSubCountTextFilePath(streamId), cached?.subs || "");
+  safeWrite(getSubGainTextFilePath(streamId), subGainCache.get(streamId) || "");
 }
 
 export function writeChatTextFiles(streamId: string) {
@@ -198,6 +212,8 @@ export function cleanupOverlayFiles(streamId: string) {
     getAdTextFilePath(streamId),
     getAdSubTextFilePath(streamId),
     getAdCtaFilePath(streamId),
+    getSubCountTextFilePath(streamId),
+    getSubGainTextFilePath(streamId),
   ];
   for (let i = 0; i < 10; i++) {
     paths.push(getChatTextFilePath(streamId, i));
@@ -210,6 +226,8 @@ export function cleanupTextFiles(streamId: string) {
   cleanupOverlayFiles(streamId);
   liveCountCache.delete(streamId);
   liveChatIdCache.delete(streamId);
+  subBaselineMap.delete(streamId);
+  subGainCache.delete(streamId);
 }
 
 // ── Live polling ────────────────────────────────────────────────────────────
@@ -218,20 +236,30 @@ async function pollOnce(stream: any) {
   const apiKey = process.env.GOOGLE_API_KEY;
   if (!apiKey) return;
 
-  const needsCount = stream.overlayLiveCount || stream.subBoxEnabled;
-  const needsChat = stream.chatEnabled || stream.subBoxStyle === "recent-activity";
+  const isBintuNet = stream.overlayLayout === "bintunet-live";
+  const needsCount = stream.overlayLiveCount || stream.subBoxEnabled || isBintuNet;
+  const needsChat = stream.chatEnabled || stream.subBoxStyle === "recent-activity" || isBintuNet;
 
   if (needsCount) {
     const cached = liveCountCache.get(stream.id);
     const now = Date.now();
     if (!cached || now - cached.lastFetch >= 28000) {
-      const { subs, viewers, videoId } = await fetchYouTubeStats(stream.youtubeChannelId);
+      const { subs, viewers, videoId, rawSubs } = await fetchYouTubeStats(stream.youtubeChannelId);
       if (subs || viewers) {
         liveCountCache.set(stream.id, {
           subs: subs || cached?.subs || "—",
           viewers: viewers || cached?.viewers || "—",
           lastFetch: now,
         });
+        if (rawSubs !== null) {
+          const baseline = subBaselineMap.get(stream.id);
+          if (baseline === undefined) {
+            subBaselineMap.set(stream.id, rawSubs);
+          } else {
+            const gain = rawSubs - baseline;
+            subGainCache.set(stream.id, gain > 0 ? `+${gain.toLocaleString("en-US")} today` : "");
+          }
+        }
         writeOverlayTextFiles(stream.id);
       }
 
@@ -272,7 +300,7 @@ async function pollLiveCounts() {
       stream.status === "streaming" &&
       stream.overlayEnabled &&
       stream.youtubeChannelId &&
-      (stream.overlayLiveCount || (stream as any).subBoxEnabled || (stream as any).chatEnabled || (stream as any).subBoxStyle === "recent-activity")
+      (stream.overlayLiveCount || (stream as any).subBoxEnabled || (stream as any).chatEnabled || (stream as any).subBoxStyle === "recent-activity" || (stream as any).overlayLayout === "bintunet-live")
     ) {
       pollOnce(stream).catch(() => {});
     }
