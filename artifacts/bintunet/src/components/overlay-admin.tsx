@@ -1014,28 +1014,44 @@ function AudioMixerSection() {
 // BOTTOM TABS
 // ═══════════════════════════════════════════════════════════════════
 
-function ChatTab({ stream }: { stream: StreamConfig }) {
-  const msgs = [
-    { user: "AlJazeera_Fan", text: "Great stream quality!", src: "YouTube" },
-    { user: "viewer_99",     text: "❤️ love it",           src: "TikTok"  },
-    { user: "NewsWatcher",   text: "What's next?",         src: "Facebook"},
-    { user: "live_hq",       text: "Broadcasting 🔴",      src: "YouTube" },
-  ];
+function ChatTab({ stream: _stream }: { stream: StreamConfig }) {
+  const ytData  = [12, 18, 14, 22, 19, 27, 24, 31, 28, 35, 32, 38];
+  const fbData  = [ 8, 10,  9, 13, 11, 16, 14, 18, 15, 22, 19, 24];
+  const ttData  = [ 5,  8,  6, 10,  9, 12, 11, 15, 13, 18, 16, 20];
+  const maxTotal = Math.max(...ytData.map((v, i) => v + fbData[i] + ttData[i]));
+  const labels   = ["12m","11m","10m","9m","8m","7m","6m","5m","4m","3m","2m","now"];
   return (
-    <div className="flex flex-col gap-1">
-      <div className="flex items-center gap-2 mb-1">
-        <span className="text-[9px] text-red-400">● YT</span>
-        <span className="text-[9px] text-pink-400">● TikTok</span>
-        <span className="text-[9px] text-blue-400">● FB</span>
-        <span className="ml-auto text-[9px] text-slate-500">Unified Chat</span>
+    <div className="flex flex-col gap-1.5">
+      <div className="flex items-center gap-3 mb-0.5">
+        <span className="text-[9px] text-red-400 flex items-center gap-1"><span className="inline-block w-2 h-2 rounded-[2px] bg-red-500"/>YouTube</span>
+        <span className="text-[9px] text-blue-400 flex items-center gap-1"><span className="inline-block w-2 h-2 rounded-[2px] bg-blue-500"/>Facebook</span>
+        <span className="text-[9px] text-pink-400 flex items-center gap-1"><span className="inline-block w-2 h-2 rounded-[2px] bg-pink-500"/>TikTok</span>
+        <span className="ml-auto text-[9px] text-slate-500 font-semibold">Live Engagement</span>
       </div>
-      {msgs.map((m, i) => (
-        <div key={i} className="flex items-center gap-2 px-2 py-1 rounded hover:bg-slate-800/40 group">
-          <span className="text-[9px] font-bold text-sky-400 shrink-0">{m.user}</span>
-          <span className="text-[10px] text-slate-300 flex-1">{m.text}</span>
-          <button className="opacity-0 group-hover:opacity-100 text-[9px] text-slate-500 hover:text-sky-400 shrink-0 transition-opacity">Show</button>
-        </div>
-      ))}
+      <div className="flex items-end gap-px" style={{ height: 52 }}>
+        {ytData.map((yt, i) => {
+          const fb = fbData[i];
+          const tt = ttData[i];
+          const total = yt + fb + tt;
+          const totalH = Math.round((total / maxTotal) * 48);
+          const ytH = Math.round((yt / total) * totalH);
+          const fbH = Math.round((fb / total) * totalH);
+          const ttH = totalH - ytH - fbH;
+          return (
+            <div key={i} className="flex-1 flex flex-col items-stretch" style={{ height: 52 }}>
+              <div style={{ flex: 1 }} />
+              <div className="rounded-t-[1px]" style={{ height: ttH, background: "rgba(236,72,153,0.8)" }} />
+              <div style={{ height: fbH, background: "rgba(59,130,246,0.8)" }} />
+              <div style={{ height: ytH, background: "rgba(239,68,68,0.85)" }} />
+              <div className="text-[5px] text-slate-600 text-center mt-px leading-none">{labels[i]}</div>
+            </div>
+          );
+        })}
+      </div>
+      <div className="flex items-center justify-between text-[8px] text-slate-600 border-t border-slate-800 pt-1">
+        <span>Total: <span className="text-slate-300 font-bold">+82</span> messages this session</span>
+        <span className="text-green-400 font-semibold">↑ 14% vs last stream</span>
+      </div>
     </div>
   );
 }

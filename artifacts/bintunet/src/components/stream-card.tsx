@@ -620,63 +620,96 @@ export function StreamCard({ stream, logs, onStart, onStop, onRestart, onDelete,
 
                   {stream.overlayLayout === "bintunet-live" ? (
                     <>
-                      {/* BintuNet Live preview overlay */}
-                      {/* Top-left: LIVE badge + eye + viewer count */}
-                      <div className="absolute top-1.5 left-1.5 flex items-center gap-1">
-                        <div className="bg-red-600 text-white text-[5px] font-black px-1 py-0.5 rounded-sm">LIVE</div>
-                        <div className="flex items-center gap-0.5">
-                          <div className="w-2.5 h-2 bg-white/80 rounded-sm flex items-center justify-center">
-                            <div className="w-1 h-1 bg-gray-900 rounded-full" />
-                          </div>
-                          <span className="text-white text-[5px] font-bold drop-shadow">{viewerCount || "0"}</span>
+                      {/* ── TOP-LEFT: ●LIVE + eye + viewer count ── */}
+                      <div className="absolute top-1.5 left-1.5 flex items-center gap-0.5 z-10">
+                        <div className="flex items-center gap-0.5 bg-red-600 rounded-[2px] px-1 py-0.5">
+                          <div className="w-[3px] h-[3px] rounded-full bg-white" />
+                          <span className="text-white text-[4.5px] font-black tracking-wide">LIVE</span>
+                        </div>
+                        <div className="flex items-center gap-0.5 bg-black/50 rounded-[2px] px-0.5 py-0.5">
+                          <svg viewBox="0 0 16 11" className="w-2 h-1.5 fill-white/80"><ellipse cx="8" cy="5.5" rx="7" ry="5"/><ellipse cx="8" cy="5.5" rx="2.5" ry="2.5" className="fill-gray-900"/></svg>
+                          <span className="text-white text-[4.5px] font-bold">{viewerCount || "4.8K"}</span>
                         </div>
                       </div>
-                      {/* Top-right: YouTube icon + branding */}
-                      <div className="absolute top-1.5 right-1.5 flex items-center gap-0.5">
-                        <div className="w-3 h-2 bg-red-600 rounded-[1px] flex items-center justify-center">
-                          <div className="border-t-[2px] border-b-[2px] border-l-[3px] border-transparent border-l-white" />
+
+                      {/* ── TOP-RIGHT: B logo + BINTUNET ── */}
+                      <div className="absolute top-1.5 right-1.5 flex items-center gap-0.5 z-10">
+                        <div className="w-4 h-4 bg-blue-600 rounded-[2px] flex items-center justify-center shadow">
+                          <span className="text-white text-[6px] font-black">B</span>
                         </div>
-                        <span className="text-white text-[5px] font-black tracking-wide drop-shadow">{stream.overlayChannelName || "BINTUNET"}</span>
+                        <span className="text-white text-[5px] font-black tracking-widest drop-shadow">{stream.overlayChannelName || "BINTUNET"}</span>
                       </div>
-                      {/* Left chat cards (3 mini cards) */}
-                      <div className="absolute left-1.5 flex flex-col gap-0.5" style={{ top: "14%", width: "32%" }}>
-                        {["Chat message 1", "Chat message 2", "Chat message 3"].map((_, i) => (
-                          <div key={i} className="bg-white/90 rounded-[1px] flex items-center gap-0.5 px-0.5 py-0.5">
-                            <div className={`w-2 h-2 rounded-[1px] shrink-0 ${["bg-blue-400","bg-green-500","bg-red-400"][i]}`} />
-                            <div className="flex flex-col gap-px overflow-hidden">
-                              <div className="h-[3px] bg-gray-800/60 rounded-full w-6" />
-                              <div className="h-[2px] bg-gray-500/50 rounded-full w-9" />
+
+                      {/* ── LEFT COLUMN: 5 chat cards ── */}
+                      <div className="absolute left-1 flex flex-col gap-[2px] z-10" style={{ top: "11%", width: "36%" }}>
+                        {[
+                          { name: "Shally Johnson", msg: "Your stream is fantastic! 🔥", platform: "yt",  time: "3m ago",  av: "bg-blue-400"   },
+                          { name: "David Lee",       msg: "Keep up the good work! 👏",   platform: "fb",  time: "2m ago",  av: "bg-teal-500"  },
+                          { name: "Martha Higareda", msg: "Am crazy about your designs", platform: "tt",  time: "1m ago",  av: "bg-purple-500"},
+                          { name: "James Carter",    msg: "This is so helpful 👍",       platform: "yt",  time: "Just now", av: "bg-orange-400"},
+                          { name: "Emily Watson",    msg: "Love your content ❤️",        platform: "fb",  time: "Just now", av: "bg-pink-400"  },
+                        ].map((c, i) => (
+                          <div key={i} className="bg-white/96 rounded-[2px] flex items-center gap-0.5 px-0.5 py-[2px] shadow-sm">
+                            <div className={`w-3 h-3 rounded-full shrink-0 ${c.av}`} />
+                            <div className={`w-1.5 h-1.5 rounded-full shrink-0 ${c.platform==="yt"?"bg-red-500":c.platform==="fb"?"bg-blue-600":"bg-gray-900"}`} />
+                            <div className="flex flex-col overflow-hidden flex-1 min-w-0">
+                              <div className="flex items-center justify-between gap-0.5">
+                                <span className="text-[3.5px] font-bold text-gray-800 truncate">{c.name}</span>
+                                <span className="text-[3px] text-gray-400 shrink-0">{c.time}</span>
+                              </div>
+                              <span className="text-[3px] text-gray-600 truncate">{c.msg}</span>
                             </div>
                           </div>
                         ))}
                       </div>
-                      {/* Bottom-right: subscriber card */}
-                      <div className="absolute right-1.5 bg-white/95 rounded-[1px] p-1 flex flex-col items-start gap-0.5" style={{ bottom: "18%", width: "22%" }}>
-                        <div className="text-[4px] text-gray-500 font-medium">Subscribers</div>
+
+                      {/* ── RIGHT COLUMN TOP: TOTAL SUBSCRIBERS card ── */}
+                      <div className="absolute right-1 bg-white/96 rounded-[2px] p-1 flex flex-col items-center shadow-md z-10" style={{ top: "11%", width: "26%" }}>
+                        <div className="text-[3px] text-gray-500 font-semibold uppercase tracking-wide text-center">TOTAL SUBSCRIBERS</div>
+                        <div className="text-[7px] font-black text-gray-900 mt-0.5">{liveCount ? liveCount.toLocaleString() : "125,847"}</div>
+                        <div className="text-[3px] text-green-600 font-bold flex items-center gap-px">
+                          <span>▲</span><span>+132 Today</span>
+                        </div>
+                        <div className="flex items-end gap-px w-full mt-0.5" style={{ height: "8px" }}>
+                          {[3,4,3,5,4,6,5,7,6,8,7,9].map((v,i)=>(
+                            <div key={i} className="flex-1 rounded-t-[1px]" style={{ height:`${(v/9)*8}px`, background: i<10?"#93c5fd":"#3b82f6" }}/>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* ── RIGHT COLUMN BOTTOM: SUPPORT US card ── */}
+                      <div className="absolute right-1 bg-white/96 rounded-[2px] p-1 flex flex-col items-center gap-[2px] shadow-md z-10" style={{ top: "46%", width: "26%" }}>
+                        <div className="text-[3.5px] font-black text-gray-800 tracking-wide uppercase">SUPPORT US</div>
+                        <div className="w-6 h-6 bg-white border border-gray-200 rounded-[1px] p-[1px] flex flex-wrap gap-[1px]">
+                          {[1,1,1,1,0,1,1,1,1,1,0,0,0,0,0,1,0,1,0,0,1,1,1,1,1].map((v,i)=>(
+                            <div key={i} className="rounded-[0.5px]" style={{width:"18%",height:"18%",background:v?"#111":"#fff"}}/>
+                          ))}
+                        </div>
+                        <div className="text-[2.5px] text-gray-600 text-center leading-tight">Scan QR Code</div>
+                        <div className="text-[2.5px] text-green-600 font-bold text-center">to WhatsApp Us</div>
+                        <div className="text-[2px] text-gray-500 text-center">OR</div>
                         <div className="flex items-center gap-0.5">
-                          <div className="w-2 h-1.5 bg-red-600 rounded-[1px] flex items-center justify-center">
-                            <div className="border-t-[1px] border-b-[1px] border-l-[2px] border-transparent border-l-white scale-75" />
+                          <div className="w-2 h-2 bg-green-500 rounded-full flex items-center justify-center">
+                            <span className="text-white text-[2px] font-black">W</span>
                           </div>
-                          <span className="text-[5px] font-black text-gray-900">{liveCount || "—"}</span>
+                          <span className="text-[2px] text-gray-700 font-medium">+251 912 345 678</span>
                         </div>
-                        <div className="text-[4px] text-green-600 font-medium">+0 today</div>
+                        <div className="bg-blue-600 text-white text-[2px] font-bold px-1 py-[1px] rounded-[1px] text-center w-full">We're Here to Help!</div>
                       </div>
-                      {/* Lower third */}
-                      <div className="absolute left-0 right-0 bg-black/95 flex items-center gap-1 px-1.5" style={{ bottom: "8%", height: "10%" }}>
-                        <div className="bg-red-600 text-white text-[4px] font-black px-1 py-0.5 rounded-[1px] whitespace-nowrap shrink-0">
-                          {stream.overlayChannelName || "BINTUNET"} LIVE
+
+                      {/* ── BOTTOM TICKER BAR ── */}
+                      <div className="absolute left-0 right-0 bottom-0 flex items-center gap-0.5 z-10" style={{ height: "9%", background: "#0f0f1e" }}>
+                        <div className="bg-red-600 text-white text-[3.5px] font-black px-1 py-px rounded-[1px] shrink-0 ml-1">LATEST NEWS</div>
+                        <div className="flex-1 overflow-hidden mx-0.5">
+                          <span className="text-white text-[3.5px] whitespace-nowrap">{stream.overlayTickerText || "New features coming soon  •  Subscribe and hit the bell icon to stay updated  •  Follow us on social media @bintunet  •"}</span>
                         </div>
-                        <div className="w-0.5 h-full bg-red-600/80 shrink-0" />
-                        <span className="text-white text-[5px] font-semibold truncate">{stream.overlayHeadline || "LIVE NOW"}</span>
-                      </div>
-                      {/* Ticker bar */}
-                      <div className="absolute left-0 right-0 bottom-0 flex items-center gap-1 px-1" style={{ height: "8%", background: stream.overlayTickerColor || "#0a0a1e" }}>
-                        <div className="bg-red-600 text-white text-[4px] font-black px-1 py-px rounded-[1px] shrink-0">LATEST NEWS</div>
-                        <div className="flex-1 overflow-hidden">
-                          <span className="text-white text-[4px] whitespace-nowrap">{stream.overlayTickerText || "Latest news ticker"}</span>
+                        <div className="flex items-center gap-[2px] shrink-0 mr-1">
+                          <span className="text-gray-400 text-[2.5px] font-semibold">— STAY CONNECTED</span>
+                          <div className="w-2 h-2 bg-red-500 rounded-[1px] flex items-center justify-center"><span className="text-white text-[1.5px] font-black">▶</span></div>
+                          <div className="w-2 h-2 bg-blue-600 rounded-[1px] flex items-center justify-center"><span className="text-white text-[1.5px] font-black">f</span></div>
+                          <div className="w-2 h-2 bg-gradient-to-br from-purple-500 to-pink-500 rounded-full" />
+                          <div className="w-2 h-2 bg-gray-900 border border-white/30 rounded-[1px] flex items-center justify-center"><span className="text-white text-[1.5px] font-black">♪</span></div>
                         </div>
-                        <div className="bg-red-600 text-white text-[4px] font-black px-1 py-px rounded-[1px] shrink-0">LIVE</div>
-                        <span className="text-white text-[4px] font-mono shrink-0">00:00:00</span>
                       </div>
                     </>
                   ) : (

@@ -205,130 +205,170 @@ function getLogoAlphaExpr(animation: string): string {
 function buildBintuNetOverlay(stream: StreamConfig, W: number, H: number, fontEsc: string, useTextfile: boolean): string[] {
   const parts: string[] = [];
   const margin = Math.round(W * 0.018);
+  const tickerH = Math.round(H * 0.060);
 
-  // ─── TOP-LEFT: LIVE badge + viewer count ─────────────────────────────────
-  const liveH = Math.round(H * 0.042);
-  const liveFont = Math.max(11, Math.round(liveH * 0.58));
-  const livePad = Math.max(2, Math.round((liveH - liveFont) / 2));
-  const liveBadgeW = Math.round(liveFont * 3.2);
+  // ─── TOP-LEFT: ●LIVE badge + eye icon + viewer count ─────────────────────
+  const liveH = Math.round(H * 0.048);
+  const liveFont = Math.max(11, Math.round(liveH * 0.52));
+  const livePadH = Math.max(2, Math.round((liveH - liveFont) / 2));
+  const livePadW = Math.round(liveFont * 0.55);
+  const liveDotR = Math.max(3, Math.round(liveFont * 0.38));
+  const liveBadgeW = liveDotR + Math.round(W * 0.004) + Math.round(liveFont * 2.5) + livePadW * 2;
   const liveX = margin;
   const liveY = Math.round(H * 0.03);
+  // Red LIVE pill
   parts.push(`drawbox=x=${liveX}:y=${liveY}:w=${liveBadgeW}:h=${liveH}:color=0xDD0000@1:t=fill`);
-  parts.push(`drawtext=fontfile='${fontEsc}':text='LIVE':fontcolor=white:fontsize=${liveFont}:x=${liveX + Math.round((liveBadgeW - liveFont * 2.3) / 2)}:y=${liveY + livePad}`);
-
-  const eyeW = Math.round(liveFont * 1.3);
-  const eyeH = Math.round(liveFont * 0.78);
-  const eyeX = liveX + liveBadgeW + Math.round(W * 0.01);
+  const dotX = liveX + livePadW;
+  const dotY = liveY + Math.round((liveH - liveDotR) / 2);
+  parts.push(`drawbox=x=${dotX}:y=${dotY}:w=${liveDotR}:h=${liveDotR}:color=white@1:t=fill`);
+  parts.push(`drawtext=fontfile='${fontEsc}':text='LIVE':fontcolor=white:fontsize=${liveFont}:x=${dotX + liveDotR + Math.round(W * 0.004)}:y=${liveY + livePadH}`);
+  // Eye icon (white oval + dark pupil)
+  const eyeW = Math.round(liveFont * 1.5);
+  const eyeH = Math.round(liveFont * 0.85);
+  const eyeX = liveX + liveBadgeW + Math.round(W * 0.010);
   const eyeY = liveY + Math.round((liveH - eyeH) / 2);
-  parts.push(`drawbox=x=${eyeX}:y=${eyeY}:w=${eyeW}:h=${eyeH}:color=0xFFFFFF@0.88:t=fill`);
-  const pupilR = Math.round(eyeH * 0.40);
+  parts.push(`drawbox=x=${eyeX}:y=${eyeY}:w=${eyeW}:h=${eyeH}:color=0xFFFFFF@0.90:t=fill`);
+  const pupilR = Math.round(eyeH * 0.42);
   parts.push(`drawbox=x=${eyeX + Math.round((eyeW - pupilR) / 2)}:y=${eyeY + Math.round((eyeH - pupilR) / 2)}:w=${pupilR}:h=${pupilR}:color=0x111111@1:t=fill`);
   if (useTextfile) {
     const viewerPath = escapeTextfilePath(getViewerBoxTextFilePath(stream.id));
-    parts.push(`drawtext=fontfile='${fontEsc}':textfile='${viewerPath}':reload=1:fontcolor=white:fontsize=${liveFont}:x=${eyeX + eyeW + Math.round(W * 0.006)}:y=${liveY + livePad}:shadowcolor=black@0.7:shadowx=1:shadowy=1`);
+    parts.push(`drawtext=fontfile='${fontEsc}':textfile='${viewerPath}':reload=1:fontcolor=white:fontsize=${liveFont}:x=${eyeX + eyeW + Math.round(W * 0.007)}:y=${liveY + livePadH}:shadowcolor=black@0.7:shadowx=1:shadowy=1`);
   }
 
-  // ─── TOP-RIGHT: YouTube icon + channel name branding ─────────────────────
-  const brandFont = Math.max(13, Math.round(H * 0.035));
-  const ytIconSz = Math.round(brandFont * 1.5);
+  // ─── TOP-RIGHT: Blue "B" icon + channel name ──────────────────────────────
+  const brandFont = Math.max(13, Math.round(H * 0.038));
+  const bIconSz = Math.round(brandFont * 1.55);
   const channelName = escapeDrawtext((stream as any).overlayChannelName || "BINTUNET");
-  const estimatedTextW = Math.round(channelName.length * brandFont * 0.60);
-  const totalBrandW = ytIconSz + Math.round(W * 0.008) + estimatedTextW;
-  const brandAreaX = W - margin - totalBrandW;
-  const ytIconY = liveY + Math.round((liveH - ytIconSz) / 2);
-  parts.push(`drawbox=x=${brandAreaX}:y=${ytIconY}:w=${ytIconSz}:h=${ytIconSz}:color=0xFF0000@1:t=fill`);
-  parts.push(`drawbox=x=${brandAreaX + Math.round(ytIconSz * 0.36)}:y=${ytIconY + Math.round(ytIconSz * 0.22)}:w=${Math.round(ytIconSz * 0.40)}:h=${Math.round(ytIconSz * 0.56)}:color=0xFFFFFF@1:t=fill`);
-  const brandTextX = brandAreaX + ytIconSz + Math.round(W * 0.008);
+  const estimatedTextW = Math.round(channelName.length * brandFont * 0.62);
+  const totalBrandW = bIconSz + Math.round(W * 0.009) + estimatedTextW;
+  const brandX = W - margin - totalBrandW;
+  const bIconY = liveY + Math.round((liveH - bIconSz) / 2);
+  // Blue square with "B"
+  parts.push(`drawbox=x=${brandX}:y=${bIconY}:w=${bIconSz}:h=${bIconSz}:color=0x1A6FE8@1:t=fill`);
+  const bFont = Math.max(10, Math.round(bIconSz * 0.62));
+  parts.push(`drawtext=fontfile='${fontEsc}':text='B':fontcolor=white:fontsize=${bFont}:x=${brandX + Math.round((bIconSz - bFont * 0.65) / 2)}:y=${bIconY + Math.round((bIconSz - bFont) / 2)}`);
+  const brandTextX = brandX + bIconSz + Math.round(W * 0.009);
   const brandY = liveY + Math.round((liveH - brandFont) / 2);
-  parts.push(`drawtext=fontfile='${fontEsc}':text='${channelName}':fontcolor=white:fontsize=${brandFont}:x=${brandTextX}:y=${brandY}:shadowcolor=black@0.8:shadowx=2:shadowy=2`);
+  parts.push(`drawtext=fontfile='${fontEsc}':text='${channelName}':fontcolor=white:fontsize=${brandFont}:x=${brandTextX}:y=${brandY}:shadowcolor=black@0.9:shadowx=2:shadowy=2`);
 
-  // ─── LEFT: Chat message cards ─────────────────────────────────────────────
+  // ─── LEFT COLUMN: 5 chat cards ────────────────────────────────────────────
   if ((stream as any).chatEnabled) {
-    const chatMax = Math.min((stream as any).chatMaxMessages || 4, 4);
-    const cardW = Math.round(W * 0.33);
-    const cardH = Math.round(H * 0.118);
-    const cardGap = Math.round(H * 0.018);
+    const chatMax = Math.min((stream as any).chatMaxMessages || 5, 5);
+    const cardW = Math.round(W * 0.34);
+    const cardH = Math.round(H * 0.108);
+    const cardGap = Math.round(H * 0.015);
     const cardX = margin;
-    const cardStartY = Math.round(H * 0.115);
-    const avatarSz = Math.round(cardH * 0.42);
-    const cardPad = Math.round(cardW * 0.042);
-    const nameFont = Math.max(9, Math.round(cardH * 0.225));
-    const msgFont = Math.max(8, Math.round(cardH * 0.195));
-    const avatarColors = ["0x4A90D9", "0x27AE60", "0xE74C3C", "0x8E44AD"];
+    const cardStartY = Math.round(H * 0.11);
+    const avatarSz = Math.round(cardH * 0.50);
+    const cardPad = Math.round(cardW * 0.038);
+    const nameFont = Math.max(9, Math.round(cardH * 0.24));
+    const msgFont = Math.max(8, Math.round(cardH * 0.205));
+    const timeFont = Math.max(7, Math.round(cardH * 0.175));
+    const avatarColors = ["0x4A90D9", "0x17A589", "0x8E44AD", "0xE67E22", "0xE91E8C"];
+    const platformColors = ["0xFF0000", "0x1877F2", "0x010101", "0xFF0000", "0x1877F2"];
     if (useTextfile) {
       for (let i = 0; i < chatMax; i++) {
         const cy = cardStartY + i * (cardH + cardGap);
-        parts.push(`drawbox=x=${cardX + 3}:y=${cy + 3}:w=${cardW}:h=${cardH}:color=0x000000@0.22:t=fill`);
-        parts.push(`drawbox=x=${cardX}:y=${cy}:w=${cardW}:h=${cardH}:color=0xFFFFFF@0.94:t=fill`);
+        // Drop shadow
+        parts.push(`drawbox=x=${cardX + 3}:y=${cy + 3}:w=${cardW}:h=${cardH}:color=0x000000@0.20:t=fill`);
+        // White card
+        parts.push(`drawbox=x=${cardX}:y=${cy}:w=${cardW}:h=${cardH}:color=0xFFFFFF@0.96:t=fill`);
+        // Circular avatar (square approximation)
         const avX = cardX + cardPad;
         const avY = cy + Math.round((cardH - avatarSz) / 2);
-        parts.push(`drawbox=x=${avX}:y=${avY}:w=${avatarSz}:h=${avatarSz}:color=${avatarColors[i % 4]}@1:t=fill`);
-        const textX = avX + avatarSz + Math.round(cardW * 0.028);
-        const nameY = cy + Math.round(cardH * 0.18);
+        parts.push(`drawbox=x=${avX}:y=${avY}:w=${avatarSz}:h=${avatarSz}:color=${avatarColors[i % 5]}@1:t=fill`);
+        // Platform color dot (bottom-right of avatar)
+        const dotSz = Math.max(4, Math.round(avatarSz * 0.32));
+        parts.push(`drawbox=x=${avX + avatarSz - dotSz}:y=${avY + avatarSz - dotSz}:w=${dotSz}:h=${dotSz}:color=${platformColors[i % 5]}@1:t=fill`);
+        const textX = avX + avatarSz + Math.round(cardW * 0.030);
+        const nameY = cy + Math.round(cardH * 0.15);
+        // Name
         parts.push(`drawtext=fontfile='${fontEsc}':textfile='${escapeTextfilePath(getChatNameTextFilePath(stream.id, i))}':reload=1:fontcolor=0x111122:fontsize=${nameFont}:x=${textX}:y=${nameY}`);
-        parts.push(`drawtext=fontfile='${fontEsc}':textfile='${escapeTextfilePath(getChatTextFilePath(stream.id, i))}':reload=1:fontcolor=0x333344:fontsize=${msgFont}:x=${textX}:y=${nameY + nameFont + Math.round(cardH * 0.07)}`);
+        // Message
+        parts.push(`drawtext=fontfile='${fontEsc}':textfile='${escapeTextfilePath(getChatTextFilePath(stream.id, i))}':reload=1:fontcolor=0x333355:fontsize=${msgFont}:x=${textX}:y=${nameY + nameFont + Math.round(cardH * 0.06)}`);
+        // Time (top-right of card)
+        parts.push(`drawtext=fontfile='${fontEsc}':text='Just now':fontcolor=0x999999:fontsize=${timeFont}:x=${cardX + cardW - Math.round(timeFont * 4.8)}:y=${nameY}`);
       }
     }
   }
 
-  // ─── BOTTOM-RIGHT: Subscriber count card ─────────────────────────────────
-  const tickerH = Math.round(H * 0.060);
-  const ltH = Math.round(H * 0.108);
+  // ─── RIGHT TOP: TOTAL SUBSCRIBERS card ───────────────────────────────────
+  const rightCardW = Math.round(W * 0.265);
+  const rightCardX = W - rightCardW - margin;
+  const cardStartY = Math.round(H * 0.11);
   if ((stream as any).subBoxEnabled && stream.youtubeChannelId) {
-    const subCardW = Math.round(W * 0.24);
-    const subCardH = Math.round(H * 0.165);
-    const subCardX = W - subCardW - margin;
-    const subCardY = H - tickerH - ltH - subCardH - Math.round(H * 0.016);
-    parts.push(`drawbox=x=${subCardX + 4}:y=${subCardY + 4}:w=${subCardW}:h=${subCardH}:color=0x000000@0.18:t=fill`);
-    parts.push(`drawbox=x=${subCardX}:y=${subCardY}:w=${subCardW}:h=${subCardH}:color=0xFFFFFF@0.97:t=fill`);
-    const subLabelFont = Math.max(7, Math.round(subCardH * 0.14));
-    parts.push(`drawtext=fontfile='${fontEsc}':text='Subscribers':fontcolor=0x666677:fontsize=${subLabelFont}:x=${subCardX + Math.round(subCardW * 0.28)}:y=${subCardY + Math.round(subCardH * 0.08)}`);
-    const ytSz = Math.round(subCardH * 0.30);
-    const ytX = subCardX + Math.round(subCardW * 0.07);
+    const subCardH = Math.round(H * 0.185);
+    const subCardY = cardStartY;
+    // Shadow + white card
+    parts.push(`drawbox=x=${rightCardX + 4}:y=${subCardY + 4}:w=${rightCardW}:h=${subCardH}:color=0x000000@0.18:t=fill`);
+    parts.push(`drawbox=x=${rightCardX}:y=${subCardY}:w=${rightCardW}:h=${subCardH}:color=0xFFFFFF@0.97:t=fill`);
+    // "TOTAL SUBSCRIBERS" label
+    const labelFont = Math.max(7, Math.round(subCardH * 0.115));
+    const labelY = subCardY + Math.round(subCardH * 0.07);
+    parts.push(`drawtext=fontfile='${fontEsc}':text='TOTAL SUBSCRIBERS':fontcolor=0x888899:fontsize=${labelFont}:x=${rightCardX + Math.round(rightCardW * 0.12)}:y=${labelY}`);
+    // YouTube "B" icon (blue square)
+    const ytSz = Math.round(subCardH * 0.28);
+    const ytX = rightCardX + Math.round(rightCardW * 0.08);
     const ytY = subCardY + Math.round(subCardH * 0.28);
-    parts.push(`drawbox=x=${ytX}:y=${ytY}:w=${ytSz}:h=${ytSz}:color=0xFF0000@1:t=fill`);
-    parts.push(`drawbox=x=${ytX + Math.round(ytSz * 0.34)}:y=${ytY + Math.round(ytSz * 0.22)}:w=${Math.round(ytSz * 0.40)}:h=${Math.round(ytSz * 0.56)}:color=white@1:t=fill`);
-    const subNumFont = Math.max(14, Math.round(subCardH * 0.30));
-    const subNumX = ytX + ytSz + Math.round(subCardW * 0.06);
+    parts.push(`drawbox=x=${ytX}:y=${ytY}:w=${ytSz}:h=${ytSz}:color=0x1A6FE8@1:t=fill`);
+    const ytBFont = Math.max(7, Math.round(ytSz * 0.58));
+    parts.push(`drawtext=fontfile='${fontEsc}':text='B':fontcolor=white:fontsize=${ytBFont}:x=${ytX + Math.round((ytSz - ytBFont * 0.62) / 2)}:y=${ytY + Math.round((ytSz - ytBFont) / 2)}`);
+    // Subscriber number
+    const subNumFont = Math.max(14, Math.round(subCardH * 0.32));
+    const subNumX = ytX + ytSz + Math.round(rightCardW * 0.06);
+    const subNumY = ytY - Math.round(subCardH * 0.02);
     if (useTextfile) {
-      parts.push(`drawtext=fontfile='${fontEsc}':textfile='${escapeTextfilePath(getSubCountTextFilePath(stream.id))}':reload=1:fontcolor=0x111122:fontsize=${subNumFont}:x=${subNumX}:y=${ytY}`);
-      const gainFont = Math.max(7, Math.round(subCardH * 0.14));
-      parts.push(`drawtext=fontfile='${fontEsc}':textfile='${escapeTextfilePath(getSubGainTextFilePath(stream.id))}':reload=1:fontcolor=0x22AA44:fontsize=${gainFont}:x=${subNumX}:y=${subCardY + Math.round(subCardH * 0.77)}`);
+      parts.push(`drawtext=fontfile='${fontEsc}':textfile='${escapeTextfilePath(getSubCountTextFilePath(stream.id))}':reload=1:fontcolor=0x111122:fontsize=${subNumFont}:x=${subNumX}:y=${subNumY}`);
     }
+    // "+N Today" gain in green
+    const gainFont = Math.max(7, Math.round(subCardH * 0.13));
+    const gainY = subCardY + Math.round(subCardH * 0.72);
+    if (useTextfile) {
+      parts.push(`drawtext=fontfile='${fontEsc}':textfile='${escapeTextfilePath(getSubGainTextFilePath(stream.id))}':reload=1:fontcolor=0x22AA44:fontsize=${gainFont}:x=${subNumX}:y=${gainY}`);
+    }
+
+    // ─── RIGHT MIDDLE: SUPPORT US card ─────────────────────────────────────
+    const supportCardH = Math.round(H * 0.285);
+    const supportCardY = subCardY + subCardH + Math.round(H * 0.018);
+    parts.push(`drawbox=x=${rightCardX + 4}:y=${supportCardY + 4}:w=${rightCardW}:h=${supportCardH}:color=0x000000@0.18:t=fill`);
+    parts.push(`drawbox=x=${rightCardX}:y=${supportCardY}:w=${rightCardW}:h=${supportCardH}:color=0xFFFFFF@0.97:t=fill`);
+    const suppTitleFont = Math.max(8, Math.round(supportCardH * 0.095));
+    const suppTitleW = Math.round(suppTitleFont * 7.8);
+    parts.push(`drawtext=fontfile='${fontEsc}':text='SUPPORT US':fontcolor=0x111122:fontsize=${suppTitleFont}:x=${rightCardX + Math.round((rightCardW - suppTitleW) / 2)}:y=${supportCardY + Math.round(supportCardH * 0.05)}`);
+    // QR code placeholder (nested boxes pattern)
+    const qrSz = Math.round(rightCardW * 0.42);
+    const qrX = rightCardX + Math.round((rightCardW - qrSz) / 2);
+    const qrY = supportCardY + Math.round(supportCardH * 0.17);
+    parts.push(`drawbox=x=${qrX}:y=${qrY}:w=${qrSz}:h=${qrSz}:color=0xFFFFFF@1:t=fill`);
+    parts.push(`drawbox=x=${qrX + 2}:y=${qrY + 2}:w=${qrSz - 4}:h=${qrSz - 4}:color=0x111111@0.9:t=fill`);
+    const cellSz = Math.round(qrSz / 8);
+    const qrPattern = [1,1,1,0,1,1,1,1, 1,0,1,0,1,0,1,0, 1,1,1,0,0,1,1,1, 0,0,0,1,0,0,0,0, 1,1,0,1,1,1,0,1, 1,0,1,0,1,0,1,1, 1,1,1,0,1,1,1,0, 1,0,0,1,0,0,0,1];
+    for (let ri = 0; ri < 8; ri++) {
+      for (let ci = 0; ci < 8; ci++) {
+        if (qrPattern[ri * 8 + ci]) {
+          parts.push(`drawbox=x=${qrX + 2 + ci * cellSz}:y=${qrY + 2 + ri * cellSz}:w=${cellSz - 1}:h=${cellSz - 1}:color=0xFFFFFF@1:t=fill`);
+        }
+      }
+    }
+    const scanFont = Math.max(7, Math.round(supportCardH * 0.08));
+    const phoneFont = Math.max(7, Math.round(supportCardH * 0.085));
+    const btnFont   = Math.max(7, Math.round(supportCardH * 0.08));
+    const scanY = qrY + qrSz + Math.round(supportCardH * 0.04);
+    parts.push(`drawtext=fontfile='${fontEsc}':text='Scan QR Code':fontcolor=0x555566:fontsize=${scanFont}:x=${rightCardX + Math.round(rightCardW * 0.18)}:y=${scanY}`);
+    parts.push(`drawtext=fontfile='${fontEsc}':text='to WhatsApp Us':fontcolor=0x22AA44:fontsize=${scanFont}:x=${rightCardX + Math.round(rightCardW * 0.14)}:y=${scanY + scanFont + Math.round(supportCardH * 0.02)}`);
+    const phoneY = scanY + scanFont * 2 + Math.round(supportCardH * 0.06);
+    parts.push(`drawtext=fontfile='${fontEsc}':text='+251 912 345 678':fontcolor=0x333344:fontsize=${phoneFont}:x=${rightCardX + Math.round(rightCardW * 0.08)}:y=${phoneY}`);
+    const btnH = Math.round(btnFont * 2.2);
+    const btnY = phoneY + phoneFont + Math.round(supportCardH * 0.05);
+    const btnW = Math.round(rightCardW * 0.84);
+    const btnX = rightCardX + Math.round((rightCardW - btnW) / 2);
+    parts.push(`drawbox=x=${btnX}:y=${btnY}:w=${btnW}:h=${btnH}:color=0x1A6FE8@1:t=fill`);
+    parts.push(`drawtext=fontfile='${fontEsc}':text="We're Here to Help!":fontcolor=white:fontsize=${btnFont}:x=${btnX + Math.round((btnW - btnFont * 10) / 2)}:y=${btnY + Math.round((btnH - btnFont) / 2)}`);
   }
 
-  // ─── LOWER THIRD BAR ─────────────────────────────────────────────────────
-  const ltY = H - tickerH - ltH;
-  parts.push(`drawbox=x=0:y=${ltY}:w=${W}:h=${ltH}:color=0x080808@0.95:t=fill`);
-  const tagFont = Math.max(8, Math.round(ltH * 0.30));
-  const tagPadH = Math.round(tagFont * 0.45);
-  const tagPadW = Math.round(tagFont * 0.65);
-  const tagLabel = escapeDrawtext((stream as any).overlayChannelName ? `${(stream as any).overlayChannelName} LIVE` : "BINTUNET LIVE");
-  const tagW = Math.round(tagLabel.replace(/\\\w/g, "x").length * tagFont * 0.62) + tagPadW * 2;
-  const tagH = tagFont + tagPadH * 2;
-  const tagX = margin;
-  const tagY = ltY + Math.round((ltH - tagH) / 2);
-  parts.push(`drawbox=x=${tagX}:y=${tagY}:w=${tagW}:h=${tagH}:color=0xDD0000@1:t=fill`);
-  parts.push(`drawtext=fontfile='${fontEsc}':text='${tagLabel}':fontcolor=white:fontsize=${tagFont}:x=${tagX + tagPadW}:y=${tagY + tagPadH}`);
-  const barX = tagX + tagW + Math.round(W * 0.010);
-  const barW = Math.round(W * 0.010);
-  const barH = ltH - Math.round(ltH * 0.18);
-  const barY = ltY + Math.round(ltH * 0.09);
-  parts.push(`drawbox=x=${barX}:y=${barY}:w=${barW}:h=${barH}:color=0xDD0000@0.95:t=fill`);
-  parts.push(`drawbox=x=${barX + barW + Math.round(W * 0.005)}:y=${barY}:w=${Math.round(barW * 0.65)}:h=${barH}:color=0xDD0000@0.55:t=fill`);
-  const headlineFont = Math.max(13, Math.round(ltH * 0.50));
-  const headlineX = barX + barW * 2 + Math.round(W * 0.022);
-  const headlineY = ltY + Math.round((ltH - headlineFont) / 2);
-  if (useTextfile) {
-    parts.push(`drawtext=fontfile='${fontEsc}':textfile='${escapeTextfilePath(getHeadlineTextFilePath(stream.id))}':reload=1:fontcolor=white:fontsize=${headlineFont}:x=${headlineX}:y=${headlineY}`);
-  } else {
-    parts.push(`drawtext=fontfile='${fontEsc}':text='${escapeDrawtext(stream.overlayHeadline || "LIVE NOW")}':fontcolor=white:fontsize=${headlineFont}:x=${headlineX}:y=${headlineY}`);
-  }
-
-  // ─── TICKER BAR ──────────────────────────────────────────────────────────
+  // ─── TICKER BAR (full width, bottom) ─────────────────────────────────────
   const tickerY = H - tickerH;
-  const tickerBg = hexToFFmpeg(stream.overlayTickerColor || "#0a0a1e");
-  parts.push(`drawbox=x=0:y=${tickerY}:w=${W}:h=${tickerH}:color=${tickerBg}@0.97:t=fill`);
+  parts.push(`drawbox=x=0:y=${tickerY}:w=${W}:h=${tickerH}:color=0x0f0f1e@0.97:t=fill`);
   const tickerFont = Math.max(8, Math.round(tickerH * 0.46));
   const tickerTextY = tickerY + Math.round((tickerH - tickerFont) / 2);
   const speed = stream.overlayTickerSpeed || 80;
@@ -337,29 +377,44 @@ function buildBintuNetOverlay(stream: StreamConfig, W: number, H: number, fontEs
   } else if (stream.overlayTickerText) {
     parts.push(`drawtext=fontfile='${fontEsc}':text='${escapeDrawtext(stream.overlayTickerText)}':fontcolor=white:fontsize=${tickerFont}:x=w-mod(t*${speed}\\,w+tw):y=${tickerTextY}`);
   }
-  // "LATEST NEWS" badge rendered ON TOP of scrolling text
-  const newsBadgeFont = Math.max(7, Math.round(tickerH * 0.42));
-  const newsBadgePadH = Math.round(newsBadgeFont * 0.30);
-  const newsBadgePadW = Math.round(newsBadgeFont * 0.52);
-  const newsBadgeW = Math.round(newsBadgeFont * 6.6) + newsBadgePadW * 2;
-  const newsBadgeH = newsBadgeFont + newsBadgePadH * 2;
-  const newsBadgeX = Math.round(W * 0.012);
-  const newsBadgeY = tickerY + Math.round((tickerH - newsBadgeH) / 2);
-  parts.push(`drawbox=x=${newsBadgeX}:y=${newsBadgeY}:w=${newsBadgeW}:h=${newsBadgeH}:color=0xDD0000@1:t=fill`);
-  parts.push(`drawtext=fontfile='${fontEsc}':text='LATEST NEWS':fontcolor=white:fontsize=${newsBadgeFont}:x=${newsBadgeX + newsBadgePadW}:y=${newsBadgeY + newsBadgePadH}`);
-  // Right side: "LIVE" badge + elapsed timer
+  // "LATEST NEWS" badge — rendered on top of scrolling text
+  const nbFont = Math.max(7, Math.round(tickerH * 0.42));
+  const nbPadH = Math.round(nbFont * 0.28);
+  const nbPadW = Math.round(nbFont * 0.50);
+  const nbW = Math.round(nbFont * 6.6) + nbPadW * 2;
+  const nbH = nbFont + nbPadH * 2;
+  const nbX = Math.round(W * 0.012);
+  const nbY = tickerY + Math.round((tickerH - nbH) / 2);
+  parts.push(`drawbox=x=${nbX}:y=${nbY}:w=${nbW}:h=${nbH}:color=0xDD0000@1:t=fill`);
+  parts.push(`drawtext=fontfile='${fontEsc}':text='LATEST NEWS':fontcolor=white:fontsize=${nbFont}:x=${nbX + nbPadW}:y=${nbY + nbPadH}`);
+  // Right side: "— STAY CONNECTED" + social squares + "LIVE" badge + timer
+  const scFont = Math.max(7, Math.round(tickerH * 0.35));
+  const scText = '\\u2014 STAY CONNECTED';
+  const scW = Math.round(scFont * 10.0);
+  const socialSz = Math.round(tickerH * 0.52);
+  const socialGap = Math.round(W * 0.005);
   const rtLiveFont = Math.max(7, Math.round(tickerH * 0.40));
-  const rtLivePadH = Math.round(rtLiveFont * 0.30);
-  const rtLivePadW = Math.round(rtLiveFont * 0.52);
+  const rtLivePadH = Math.round(rtLiveFont * 0.28);
+  const rtLivePadW = Math.round(rtLiveFont * 0.50);
   const rtLiveW = Math.round(rtLiveFont * 2.6) + rtLivePadW * 2;
   const rtLiveH = rtLiveFont + rtLivePadH * 2;
-  const timerFont = Math.max(7, Math.round(tickerH * 0.42));
-  const timerEstW = Math.round(timerFont * 5.0);
-  const rtLiveX = W - margin - timerEstW - Math.round(W * 0.010) - rtLiveW;
+  const timerFont = Math.max(7, Math.round(tickerH * 0.40));
+  const timerEstW = Math.round(timerFont * 5.2);
+  const rtLiveX = W - margin - timerEstW - Math.round(W * 0.008) - rtLiveW;
+  // Social squares: YT(red), FB(blue), IG(purple), TT(dark)
+  const socialColors = ["0xFF0000", "0x1877F2", "0xC13584", "0x010101"];
+  const socialTotalW = socialColors.length * (socialSz + socialGap);
+  const scX = rtLiveX - Math.round(W * 0.012) - socialTotalW - Math.round(W * 0.008) - scW;
+  parts.push(`drawtext=fontfile='${fontEsc}':text='${scText}':fontcolor=0xAAAAAA:fontsize=${scFont}:x=${scX}:y=${tickerY + Math.round((tickerH - scFont) / 2)}`);
+  socialColors.forEach((col, idx) => {
+    const sx = scX + scW + Math.round(W * 0.008) + idx * (socialSz + socialGap);
+    const sy = tickerY + Math.round((tickerH - socialSz) / 2);
+    parts.push(`drawbox=x=${sx}:y=${sy}:w=${socialSz}:h=${socialSz}:color=${col}@1:t=fill`);
+  });
   const rtLiveY = tickerY + Math.round((tickerH - rtLiveH) / 2);
   parts.push(`drawbox=x=${rtLiveX}:y=${rtLiveY}:w=${rtLiveW}:h=${rtLiveH}:color=0xDD0000@1:t=fill`);
   parts.push(`drawtext=fontfile='${fontEsc}':text='LIVE':fontcolor=white:fontsize=${rtLiveFont}:x=${rtLiveX + rtLivePadW}:y=${rtLiveY + rtLivePadH}`);
-  const timerX = rtLiveX + rtLiveW + Math.round(W * 0.008);
+  const timerX = rtLiveX + rtLiveW + Math.round(W * 0.007);
   const timerY = tickerY + Math.round((tickerH - timerFont) / 2);
   parts.push(`drawtext=fontfile='${fontEsc}':text='%{pts\\:hms}':fontcolor=white:fontsize=${timerFont}:x=${timerX}:y=${timerY}`);
 
