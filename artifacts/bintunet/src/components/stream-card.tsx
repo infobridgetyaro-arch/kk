@@ -193,7 +193,8 @@ export function StreamCard({ stream, logs, onStart, onStop, onRestart, onDelete,
   const [overlayOpen, setOverlayOpen] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
   const [uploading, setUploading] = useState(false);
-  const [liveCount, setLiveCount] = useState<string | null>(null);
+  const [liveCount, setLiveCount]     = useState<string | null>(null);
+  const [viewerCount, setViewerCount] = useState<string | null>(null);
   const logEndRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const isActive = stream.status === "streaming" || stream.status === "reconnecting";
@@ -211,7 +212,8 @@ export function StreamCard({ stream, logs, onStart, onStop, onRestart, onDelete,
         const res = await fetch(`/api/streams/${stream.id}/live-count`, { credentials: "include" });
         if (res.ok) {
           const data = await res.json();
-          if (data.count) setLiveCount(data.count);
+          if (data.count)   setLiveCount(data.count);
+          if (data.viewers) setViewerCount(data.viewers);
         }
       } catch {}
     };
@@ -826,52 +828,50 @@ export function StreamCard({ stream, logs, onStart, onStop, onRestart, onDelete,
                       {/* Live count display */}
                       {stream.youtubeChannelId && (
                         <div
-                          className="yt-count-badge rounded-xl overflow-hidden"
-                          style={{ background: "linear-gradient(135deg, #1a0000 0%, #2d0000 100%)", border: "1px solid rgba(255,0,0,0.35)" }}
+                          className="rounded-xl overflow-hidden"
+                          style={{ background: "linear-gradient(135deg,#0d0000 0%,#1a0505 60%,#0d0000 100%)", border: "1px solid rgba(220,30,30,0.35)" }}
                           data-testid={`yt-count-display-${stream.id}`}
                         >
-                          <div className="px-4 py-3 flex items-center gap-3">
-                            <div
-                              className="flex items-center justify-center w-10 h-10 rounded-lg shrink-0"
-                              style={{ background: "rgba(255,0,0,0.2)", border: "1px solid rgba(255,0,0,0.4)" }}
-                            >
-                              <Youtube className="w-5 h-5 text-red-500" />
-                            </div>
-                            <div className="flex-1 min-w-0">
+                          {/* Header row */}
+                          <div className="flex items-center gap-2 px-3 pt-2.5 pb-1">
+                            <Youtube className="w-4 h-4 text-red-500 shrink-0" />
+                            <span className="text-[11px] font-bold uppercase tracking-widest text-red-400/80">YouTube Live</span>
+                            <span className="ml-auto flex items-center gap-1.5">
+                              <span className="w-1.5 h-1.5 rounded-full animate-pulse" style={{ backgroundColor: liveCount ? "#ff3333" : "#555" }} />
+                              <span className="text-[10px] font-mono font-bold" style={{ color: liveCount ? "#ff6666" : "#666" }}>
+                                {liveCount ? "LIVE" : "WAITING"}
+                              </span>
+                            </span>
+                          </div>
+
+                          {/* Divider */}
+                          <div style={{ height: 1, background: "rgba(220,30,30,0.18)", margin: "0 12px" }} />
+
+                          {/* Counts row */}
+                          <div className="grid grid-cols-2 divide-x" style={{ borderColor: "rgba(220,30,30,0.15)" }}>
+                            {/* Subscribers */}
+                            <div className="px-3 py-2.5 flex flex-col gap-0.5">
+                              <span className="text-[9px] uppercase tracking-widest font-semibold text-red-400/60">Subscribers</span>
                               {liveCount ? (
-                                <>
-                                  <p
-                                    className="text-xl font-bold leading-none tracking-tight"
-                                    style={{ color: "#fff" }}
-                                  >
-                                    {liveCount}
-                                  </p>
-                                  <p className="text-xs mt-0.5" style={{ color: "rgba(255,120,120,0.8)" }}>
-                                    Live on YouTube · auto-refreshes every 30s
-                                  </p>
-                                </>
+                                <span className="text-2xl font-black leading-none tracking-tight text-white">{liveCount}</span>
                               ) : (
-                                <>
-                                  <p className="text-sm font-medium" style={{ color: "rgba(255,255,255,0.5)" }}>
-                                    Fetching count…
-                                  </p>
-                                  <p className="text-xs" style={{ color: "rgba(255,120,120,0.5)" }}>
-                                    Check your Channel ID and API key
-                                  </p>
-                                </>
+                                <span className="text-base font-bold text-slate-600 leading-none">—</span>
                               )}
                             </div>
-                            <div className="flex flex-col items-end gap-1 shrink-0">
-                              <span className="flex items-center gap-1.5">
-                                <span
-                                  className="w-2 h-2 rounded-full animate-pulse"
-                                  style={{ backgroundColor: liveCount ? "#ff3333" : "#555" }}
-                                />
-                                <span className="text-[10px] font-mono" style={{ color: liveCount ? "#ff6666" : "#555" }}>
-                                  {liveCount ? "LIVE" : "WAIT"}
-                                </span>
-                              </span>
+                            {/* Viewers */}
+                            <div className="px-3 py-2.5 flex flex-col gap-0.5">
+                              <span className="text-[9px] uppercase tracking-widest font-semibold text-red-400/60">Live Viewers</span>
+                              {viewerCount ? (
+                                <span className="text-2xl font-black leading-none tracking-tight text-white">{viewerCount}</span>
+                              ) : (
+                                <span className="text-base font-bold text-slate-600 leading-none">—</span>
+                              )}
                             </div>
+                          </div>
+
+                          {/* Footer */}
+                          <div className="px-3 pb-2 text-[9px] text-red-900/70 font-medium">
+                            via Google API · auto-refreshes every 30s
                           </div>
                         </div>
                       )}

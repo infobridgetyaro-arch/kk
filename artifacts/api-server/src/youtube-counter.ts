@@ -163,9 +163,9 @@ export function writeOverlayTextFiles(streamId: string) {
     ? ((stream as any).subBoxShowViewers && cached.viewers
         ? `${cached.subs} SUBS  |  ${cached.viewers} WATCHING`
         : `${cached.subs} SUBSCRIBERS`)
-    : "— SUBSCRIBERS";
+    : "";
   safeWrite(getSubBoxTextFilePath(streamId), subDisplay);
-  safeWrite(getViewerBoxTextFilePath(streamId), cached?.viewers || "—");
+  safeWrite(getViewerBoxTextFilePath(streamId), cached?.viewers || "");
 
   safeWrite(getAdTextFilePath(streamId), (stream as any).adText || "");
   safeWrite(getAdSubTextFilePath(streamId), (stream as any).adSubText || "");

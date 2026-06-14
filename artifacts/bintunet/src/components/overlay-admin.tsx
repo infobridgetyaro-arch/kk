@@ -281,33 +281,74 @@ function OverlayMonitor({
       {/* Canvas */}
       <div
         className={`relative w-full overflow-hidden rounded-b border ${
-          mode === "program" ? "border-red-800/40" : "border-slate-700"
+          mode === "program" ? "border-red-800/50" : "border-slate-700"
         }`}
-        style={{ aspectRatio: "16/9", background: "linear-gradient(135deg,#060b14 0%,#0d1b2e 50%,#060b14 100%)" }}
+        style={{ aspectRatio: "16/9" }}
       >
-        {/* Safe-zone guides (preview only) */}
-        {mode === "preview" && (
-          <>
-            <div className="absolute inset-[5%] border border-dashed border-slate-700/30 rounded pointer-events-none" />
-            <div className="absolute inset-[10%] border border-dashed border-slate-600/20 rounded pointer-events-none" />
-            <div className="absolute top-1 right-1 text-[7px] text-slate-700 uppercase tracking-wider">Safe Zone</div>
-          </>
-        )}
-
-        {/* Offline placeholder */}
-        {!isLive && mode === "program" && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 text-slate-700">
-            <Tv className="w-5 h-5" />
-            <span className="text-[10px] uppercase tracking-widest">Offline</span>
+        {/* Video background simulation */}
+        {mode === "program" && isLive ? (
+          /* Program live: darker cinematic gradient with subtle noise */
+          <div className="absolute inset-0" style={{
+            background: "linear-gradient(160deg,#05090f 0%,#0a1520 40%,#060b10 70%,#030608 100%)",
+          }}>
+            {/* Scanline effect */}
+            <div className="absolute inset-0 pointer-events-none" style={{
+              backgroundImage: "repeating-linear-gradient(0deg,transparent,transparent 2px,rgba(0,0,0,0.08) 2px,rgba(0,0,0,0.08) 4px)",
+            }} />
+            {/* Center vignette */}
+            <div className="absolute inset-0 pointer-events-none" style={{
+              background: "radial-gradient(ellipse at 50% 50%,transparent 40%,rgba(0,0,0,0.55) 100%)",
+            }} />
+            {/* Camera on indicator */}
+            <div className="absolute top-2 left-2 flex items-center gap-1 bg-black/50 px-1.5 py-0.5 rounded text-[7px] font-bold uppercase tracking-wider text-red-400">
+              <span className="w-1.5 h-1.5 bg-red-500 rounded-full animate-pulse" />
+              REC
+            </div>
+          </div>
+        ) : mode === "preview" ? (
+          /* Preview: blue-tinted draft canvas */
+          <div className="absolute inset-0" style={{
+            background: "linear-gradient(145deg,#050d1c 0%,#0a1830 55%,#060c18 100%)",
+          }}>
+            <div className="absolute inset-0 pointer-events-none" style={{
+              backgroundImage: "repeating-linear-gradient(0deg,transparent,transparent 3px,rgba(56,189,248,0.015) 3px,rgba(56,189,248,0.015) 6px)",
+            }} />
+          </div>
+        ) : (
+          /* Offline */
+          <div className="absolute inset-0" style={{ background: "#030609" }}>
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 text-slate-800">
+              <Tv className="w-6 h-6" />
+              <span className="text-[9px] uppercase tracking-[0.2em] font-semibold">No Signal</span>
+            </div>
           </div>
         )}
 
-        {/* Live feed indicator */}
-        {(isLive || mode === "preview") && (
-          <div className="absolute inset-0 flex items-center justify-center opacity-20">
-            <div className="text-center text-slate-600">
-              <MonitorPlay className="w-6 h-6 mx-auto mb-1" />
-              <span className="text-[9px] uppercase tracking-widest">Live Feed</span>
+        {/* Safe-zone guides (preview only) */}
+        {mode === "preview" && (
+          <>
+            <div className="absolute inset-[5%] border border-dashed border-sky-800/25 rounded pointer-events-none" />
+            <div className="absolute inset-[10%] border border-dashed border-sky-900/15 rounded pointer-events-none" />
+            <div className="absolute top-1.5 right-1.5 text-[6px] text-sky-900/60 uppercase tracking-widest font-bold">Action Safe</div>
+          </>
+        )}
+
+        {/* "Live Feed" watermark for program when live */}
+        {mode === "program" && isLive && (
+          <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+            <div className="text-center opacity-10">
+              <MonitorPlay className="w-8 h-8 mx-auto mb-1 text-white" />
+              <span className="text-[8px] uppercase tracking-[0.3em] text-white font-bold">Live Feed</span>
+            </div>
+          </div>
+        )}
+
+        {/* Preview draft watermark */}
+        {mode === "preview" && (
+          <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+            <div className="text-center opacity-8">
+              <MonitorPlay className="w-8 h-8 mx-auto mb-1 text-sky-700" />
+              <span className="text-[8px] uppercase tracking-[0.3em] text-sky-800 font-bold">Preview</span>
             </div>
           </div>
         )}

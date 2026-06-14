@@ -18,7 +18,7 @@ import {
   broadcastGlobal,
   broadcastStream,
 } from "./stream-manager";
-import { getLiveCount, writeOverlayTextFiles as updateOverlayTextFiles, cleanupOverlayFiles } from "./youtube-counter";
+import { getLiveCount, getLiveViewerCount, writeOverlayTextFiles as updateOverlayTextFiles, cleanupOverlayFiles } from "./youtube-counter";
 import { getTikTokStreamUrl } from "./tiktok-extractor";
 import { layoutEngine } from "./layout-engine";
 
@@ -102,15 +102,20 @@ export async function registerBintunetRoutes(
     });
   });
 
+  function buildInviteUrl(req: any): string {
+    // Use X-Forwarded-* headers set by Replit's proxy; fall back to direct values
+    const proto = (req.get("x-forwarded-proto") as string | undefined)?.split(",")[0].trim() || req.protocol;
+    const host  = req.get("x-forwarded-host") || req.get("host");
+    return `${proto}://${host}/join?token=${inviteToken}`;
+  }
+
   app.get("/api/invite", requireAuth, (req, res) => {
-    const baseUrl = `${req.protocol}://${req.get("host")}`;
-    res.json({ token: inviteToken, url: `${baseUrl}/join?token=${inviteToken}` });
+    res.json({ token: inviteToken, url: buildInviteUrl(req) });
   });
 
   app.post("/api/invite/regenerate", requireAuth, (req, res) => {
     inviteToken = crypto.randomBytes(6).toString("hex");
-    const baseUrl = `${req.protocol}://${req.get("host")}`;
-    res.json({ token: inviteToken, url: `${baseUrl}/join?token=${inviteToken}` });
+    res.json({ token: inviteToken, url: buildInviteUrl(req) });
   });
 
   app.post("/api/invite/claim", (req, res) => {
@@ -309,8 +314,9 @@ export async function registerBintunetRoutes(
   });
 
   app.get("/api/streams/:id/live-count", requireAuth, (req, res) => {
-    const count = getLiveCount(req.params.id);
-    res.json({ count: count || null });
+    const count   = getLiveCount(req.params.id);
+    const viewers = getLiveViewerCount(req.params.id);
+    res.json({ count: count || null, viewers: viewers || null });
   });
 
   app.get("/api/overlay/scenes", requireAuth, (_req, res) => {
