@@ -20,6 +20,7 @@ import {
 } from "./stream-manager";
 import { getLiveCount, writeOverlayTextFiles as updateOverlayTextFiles, cleanupOverlayFiles } from "./youtube-counter";
 import { getTikTokStreamUrl } from "./tiktok-extractor";
+import { layoutEngine } from "./layout-engine";
 
 const uploadDir = path.join(process.cwd(), "uploads");
 if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });
@@ -310,6 +311,25 @@ export async function registerBintunetRoutes(
   app.get("/api/streams/:id/live-count", requireAuth, (req, res) => {
     const count = getLiveCount(req.params.id);
     res.json({ count: count || null });
+  });
+
+  app.get("/api/overlay/scenes", requireAuth, (_req, res) => {
+    res.json(layoutEngine.listScenes());
+  });
+
+  app.post("/api/overlay/scenes", requireAuth, (req, res) => {
+    const { name, config } = req.body;
+    if (!name || typeof name !== "string") {
+      return res.status(400).json({ message: "Scene name required" });
+    }
+    const scene = layoutEngine.createScene(name.trim(), config || {});
+    res.json(scene);
+  });
+
+  app.delete("/api/overlay/scenes/:id", requireAuth, (req, res) => {
+    const deleted = layoutEngine.deleteScene(req.params.id);
+    if (!deleted) return res.status(404).json({ message: "Scene not found" });
+    res.json({ success: true });
   });
 
   const wss = new WebSocketServer({ server: httpServer, path: "/ws" });

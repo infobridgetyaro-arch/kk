@@ -1,0 +1,229 @@
+Overlay Admin panel
+Objective
+Delete the currently  Overlay Admin panel implementation and replace it with a completely new professional broadcast control room.
+IMPORTANT:
+Remove the existing Control Room UI, layout system, preview system, overlay editor, scene editor, and related frontend components.
+Preserve the existing FFmpeg streaming engine.
+Preserve stream ingestion.
+Preserve RTMP output.
+Preserve existing stream destinations.
+Preserve existing stream keys and platform integrations.
+Preserve stream start/stop functionality.
+The new Control Room must communicate directly with the running FFmpeg service through a dedicated control layer.
+The stream must NEVER restart when making layout changes.
+Zero-Downtime Architecture
+Layout changes must be applied live.
+The following actions must NOT restart FFmpeg:
+Moving widgets
+Resizing widgets
+Scene changes
+Guest changes
+Lower thirds
+Tickers
+Comment highlights
+Sponsor banners
+Viewer counters
+Subscriber counters
+Logo changes
+The running stream must continue uninterrupted.
+Overlay Control Service
+Create:
+Plain text
+overlay-manager.ts
+Responsibilities:
+Receive UI updates
+Manage overlays
+Update active scene state
+Synchronize Preview and Program
+Push updates to renderer
+Do not restart FFmpeg for overlay updates.
+Layout Engine
+Create:
+Plain text
+layout-engine.ts
+Responsibilities:
+Store scene definitions
+Store widget positions
+Handle scaling
+Handle safe zones
+Handle responsive layouts
+All positions stored as percentages.
+Example:
+JSON
+{
+  "x": 0.10,
+  "y": 0.05,
+  "width": 0.20,
+  "height": 0.10
+}
+Never use fixed pixel values.
+Renderer Layer
+Create:
+Plain text
+renderer-service.ts
+Responsibilities:
+Render active overlays
+Render guest names
+Render comments
+Render viewer counts
+Render lower thirds
+Render sponsor banners
+Render scene graphics
+The renderer should update independently from FFmpeg.
+FFmpeg consumes the renderer output continuously.
+Professional Control Room Layout
+Plain text
+┌───────────────────────────────────────────────────────────┐
+│ TOP BAR                                                   │
+├───────────────┬──────────────────────┬────────────────────┤
+│               │                      │                    │
+│ SCENES        │      PREVIEW         │      PROGRAM       │
+│               │                      │                    │
+├───────────────┴──────────────────────┴────────────────────┤
+│ MULTIVIEW                                                │
+├───────────────────────────────────────────────────────────┤
+│ AUDIO MIXER                                               │
+├───────────────────────────────────────────────────────────┤
+│ CHAT | GUESTS | ANALYTICS | MEDIA LIBRARY                │
+└───────────────────────────────────────────────────────────┘
+Preview / Program Workflow
+Preview:
+Shows edits
+Shows safe zones
+Shows drag operations
+Shows guides
+Program:
+Shows live output
+Buttons:
+Plain text
+TAKE
+CUT
+AUTO
+Changes only go live after TAKE.
+Safe Area System
+Display:
+Action Safe
+Title Safe
+Mobile Safe
+TikTok Safe
+YouTube Safe
+Facebook Safe
+Preview only.
+Guest System
+Create a professional guest workflow.
+Invite Guest
+Generate links:
+Plain text
+https://your-domain/guest/token
+Guests join from browser.
+Guest States
+Plain text
+Offline
+Backstage
+Ready
+Live
+Muted
+Disconnected
+Guest Controls
+Promote to Live
+Move to Backstage
+Remove
+Mute
+Unmute
+Hide Video
+Show Video
+Rename
+Layout Presets
+Built-in layouts:
+Solo
+Host only.
+Interview
+Host + Guest.
+Two Person Split
+50/50 layout.
+Three Person Layout
+Equal thirds.
+Four Person Grid
+2x2 grid.
+Podcast Layout
+Large host with guests.
+News Layout
+Anchor + remote guests.
+Custom Layout
+Manual placement.
+Drag-and-Drop Canvas
+Every element must support:
+Drag
+Resize
+Lock
+Unlock
+Duplicate
+Delete
+Snap to Grid
+Supported Elements:
+Logos
+Viewer Counters
+Subscriber Counters
+Comments
+Guest Names
+Lower Thirds
+Tickers
+Sponsor Banners
+QR Codes
+Polls
+Layer Management
+Layer system:
+Plain text
+Emergency Alerts
+Breaking News
+Guest Names
+Comments
+Viewer Counts
+Sponsor Ads
+Logos
+Video Sources
+Background
+Drag to reorder.
+MultiView
+Show:
+Plain text
+Program
+Preview
+Host
+Guest 1
+Guest 2
+Guest 3
+Screen Share
+Media Player
+Audio Mixer
+Per-source controls:
+Volume
+Mute
+Solo
+Real-time audio meters.
+Unified Chat
+Combine:
+YouTube
+Facebook
+TikTok
+Features:
+Pin Comment
+Highlight Comment
+Show Comment On Screen
+Ban User
+Analytics
+Show:
+Current Viewers
+Peak Viewers
+Likes
+Shares
+Comments
+Followers
+Stream Health
+Real-time updates.
+Critical Engineering Requirement
+The new Control Room must operate independently from the FFmpeg process.
+FFmpeg should start once and remain running.
+Control Room actions must update overlays, scenes, guests, and graphics through shared state, renderer updates, or overlay services without terminating or restarting the active FFmpeg process.
+Any change that requires restarting FFmpeg is considered a failure of the architecture.
+The final implementation must support professional live production workflows with uninterrupted streaming and real-time control
