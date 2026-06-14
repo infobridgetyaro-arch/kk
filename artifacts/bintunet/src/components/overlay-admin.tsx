@@ -78,6 +78,7 @@ type OverlayDraft = {
   adPosition: "top-left" | "top-right" | "center" | "bottom-left" | "bottom-right" | "bottom-center";
   adCtaLabel: string;
   adCountdown: number;
+  overlayLayout: "classic" | "bintunet-live";
 };
 
 type Scene = {
@@ -102,6 +103,7 @@ const STRUCTURAL_FIELDS = new Set([
   "chatEnabled", "chatPosition", "chatStyle", "chatMaxMessages",
   "viewerLayout", "viewerScreenScale", "viewerScreenX", "viewerScreenY",
   "adEnabled", "adStyle", "adBgColor", "adAccentColor", "adPosition", "adCountdown",
+  "overlayLayout",
 ]);
 
 const WIDGET_LAYERS = [
@@ -117,10 +119,11 @@ const WIDGET_LAYERS = [
 ];
 
 const CTRL_TABS = [
-  { id: "overlay", label: "Overlay" },
-  { id: "brand",   label: "Brand"   },
-  { id: "subs",    label: "Subs"    },
-  { id: "ads",     label: "Ads"     },
+  { id: "preset",  label: "🔴 Preset" },
+  { id: "overlay", label: "Overlay"  },
+  { id: "brand",   label: "Brand"    },
+  { id: "subs",    label: "Subs"     },
+  { id: "ads",     label: "Ads"      },
 ] as const;
 
 type TabId = typeof CTRL_TABS[number]["id"];
@@ -183,6 +186,7 @@ function buildDraft(s: StreamConfig): OverlayDraft {
     adPosition:            s.adPosition             ?? "bottom-center",
     adCtaLabel:            s.adCtaLabel             ?? "",
     adCountdown:           s.adCountdown            ?? 0,
+    overlayLayout:         (s as any).overlayLayout  ?? "classic",
   };
 }
 
@@ -353,6 +357,83 @@ function OverlayMonitor({
           </div>
         )}
 
+        {/* ── BintuNet Live layout overlay ── */}
+        {config.overlayLayout === "bintunet-live" ? (
+          <>
+            {/* Top-left: LIVE + viewers */}
+            <div className="absolute flex items-center gap-[1%] z-10" style={{ top: "4%", left: "2%" }}>
+              <div className="flex items-center gap-[2px] bg-red-600 rounded-[1px] px-[4px] py-[1px]">
+                <div className="w-[3px] h-[3px] rounded-full bg-white" />
+                <span className="text-white font-black" style={{ fontSize: "4.5px" }}>LIVE</span>
+              </div>
+              <div className="flex items-center gap-[2px] bg-black/50 rounded-[1px] px-[4px] py-[1px]">
+                <svg viewBox="0 0 16 11" style={{ width: 8, height: 6 }} className="fill-white/80"><ellipse cx="8" cy="5.5" rx="7" ry="5"/><ellipse cx="8" cy="5.5" rx="2.5" ry="2.5" className="fill-gray-900"/></svg>
+                <span className="text-white font-bold" style={{ fontSize: "4.5px" }}>4.8K</span>
+              </div>
+            </div>
+            {/* Top-right: Blue B + channel name */}
+            <div className="absolute flex items-center gap-[3px] z-10" style={{ top: "4%", right: "2%" }}>
+              <div className="bg-blue-600 rounded-[1px] flex items-center justify-center" style={{ width: 13, height: 13 }}>
+                <span className="text-white font-black" style={{ fontSize: 8 }}>B</span>
+              </div>
+              <span className="text-white font-black drop-shadow" style={{ fontSize: "4.5px", letterSpacing: "0.08em" }}>{config.overlayChannelName || "BINTUNET"}</span>
+            </div>
+            {/* Left column: 5 chat cards */}
+            <div className="absolute flex flex-col z-10" style={{ top: "13%", left: "2%", width: "32%", gap: "1.5%" }}>
+              {[
+                { n: "Shally Johnson", m: "Your stream is fantastic! 🔥", p: "yt",  av: "#4A90D9" },
+                { n: "David Lee",      m: "Keep up the good work! 👏",   p: "fb",  av: "#17A589" },
+                { n: "Martha Higareda",m: "Am crazy about your designs", p: "tt",  av: "#8E44AD" },
+                { n: "James Carter",   m: "This is so helpful 👍",       p: "yt",  av: "#E67E22" },
+                { n: "Emily Watson",   m: "Love your content ❤️",        p: "fb",  av: "#E91E8C" },
+              ].map((c, i) => (
+                <div key={i} className="bg-white/95 rounded-[1px] flex items-center shadow-sm overflow-hidden" style={{ padding: "1.5px 2px", gap: 2 }}>
+                  <div className="rounded-full shrink-0" style={{ width: 9, height: 9, background: c.av }} />
+                  <div className="rounded-full shrink-0" style={{ width: 4, height: 4, background: c.p === "yt" ? "#FF0000" : c.p === "fb" ? "#1877F2" : "#010101" }} />
+                  <div className="flex flex-col overflow-hidden flex-1" style={{ gap: 1 }}>
+                    <span className="font-bold text-gray-800 truncate" style={{ fontSize: "3.2px" }}>{c.n}</span>
+                    <span className="text-gray-600 truncate" style={{ fontSize: "2.8px" }}>{c.m}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+            {/* Right top: TOTAL SUBSCRIBERS */}
+            <div className="absolute bg-white/96 rounded-[1px] flex flex-col items-center shadow-md z-10" style={{ top: "13%", right: "2%", width: "25%", padding: "3px" }}>
+              <span className="text-gray-500 font-semibold uppercase text-center" style={{ fontSize: "2.8px", letterSpacing: "0.06em" }}>TOTAL SUBSCRIBERS</span>
+              <span className="font-black text-gray-900" style={{ fontSize: "7px", marginTop: 1 }}>125,847</span>
+              <span className="text-green-600 font-bold" style={{ fontSize: "2.8px" }}>▲ +132 Today</span>
+              <div className="flex items-end w-full" style={{ gap: 1, height: 8, marginTop: 2 }}>
+                {[3,4,3,5,4,6,5,7,6,8,7,9].map((v,i)=>(
+                  <div key={i} className="flex-1 rounded-t-[0.5px]" style={{ height: `${(v/9)*8}px`, background: i<10?"#93c5fd":"#3b82f6" }} />
+                ))}
+              </div>
+            </div>
+            {/* Right bottom: SUPPORT US */}
+            <div className="absolute bg-white/96 rounded-[1px] flex flex-col items-center shadow-md z-10" style={{ top: "47%", right: "2%", width: "25%", padding: "3px", gap: 2 }}>
+              <span className="font-black text-gray-800 uppercase" style={{ fontSize: "3px" }}>SUPPORT US</span>
+              <div className="bg-gray-900 flex flex-wrap rounded-[0.5px]" style={{ width: 20, height: 20, padding: 1, gap: 0.5 }}>
+                {[1,1,1,1,0,1,1,1,1,1,0,0,0,0,0,1,0,1,0,0,1,1,1,1,1].map((v,i)=>(
+                  <div key={i} style={{ width:"18%", height:"18%", background: v ? "#fff" : "#111" }} />
+                ))}
+              </div>
+              <span className="text-green-600 font-bold text-center" style={{ fontSize: "2.5px" }}>Scan to WhatsApp Us</span>
+              <span className="text-gray-600 text-center" style={{ fontSize: "2.2px" }}>+251 912 345 678</span>
+              <div className="bg-blue-600 text-white font-bold text-center w-full rounded-[0.5px]" style={{ fontSize: "2.2px", padding: "1px 0" }}>We're Here to Help!</div>
+            </div>
+            {/* Bottom ticker */}
+            <div className="absolute left-0 right-0 bottom-0 flex items-center z-10" style={{ height: "9%", background: "#0f0f1e", gap: 3, padding: "0 4px" }}>
+              <div className="bg-red-600 text-white font-black rounded-[0.5px] shrink-0" style={{ fontSize: "3.5px", padding: "1px 3px" }}>LATEST NEWS</div>
+              <span className="text-white flex-1 truncate" style={{ fontSize: "3.5px" }}>{config.overlayTickerText || "New features coming soon  •  Subscribe and hit the bell icon  •  Follow @bintunet"}</span>
+              <div className="flex items-center shrink-0" style={{ gap: 2 }}>
+                <span className="text-gray-400" style={{ fontSize: "2.5px" }}>— STAY CONNECTED</span>
+                {["#FF0000","#1877F2","#C13584","#010101"].map((c,i)=>(
+                  <div key={i} className="rounded-[0.5px]" style={{ width: 6, height: 6, background: c }} />
+                ))}
+              </div>
+            </div>
+          </>
+        ) : (
+          <>
         {/* Logo indicator */}
         {config.overlayLogoPath && (
           <div className={`absolute flex items-center justify-center w-8 h-5 rounded border border-yellow-500/50 bg-yellow-500/10 text-yellow-400 text-[7px] font-bold uppercase ${
@@ -448,6 +529,8 @@ function OverlayMonitor({
             <span className="text-black text-[7px] font-black uppercase shrink-0">LIVE</span>
             <span className="text-black text-[7px] truncate">{config.overlayTickerText}</span>
           </div>
+        )}
+          </>
         )}
       </div>
     </div>
@@ -941,6 +1024,103 @@ function AdsConfig({ draft, set }: { draft: OverlayDraft; set: (c: Partial<Overl
 }
 
 // ═══════════════════════════════════════════════════════════════════
+// PRESET CONFIG — BintuNet Live layout selector
+// ═══════════════════════════════════════════════════════════════════
+
+function PresetConfig({ draft, set }: { draft: OverlayDraft; set: (c: Partial<OverlayDraft>) => void }) {
+  const isBintuNet = draft.overlayLayout === "bintunet-live";
+  return (
+    <div className="flex flex-col gap-3">
+      <SectionTitle>Broadcast Layout</SectionTitle>
+
+      {/* BintuNet Live Preset */}
+      <button
+        onClick={() => set({ overlayLayout: isBintuNet ? "classic" : "bintunet-live", overlayEnabled: true })}
+        className={`w-full flex items-center gap-3 p-3 rounded-lg border-2 transition-all text-left ${
+          isBintuNet
+            ? "border-blue-500 bg-blue-900/20 shadow-[0_0_12px_rgba(59,130,246,0.25)]"
+            : "border-slate-700 bg-slate-900/50 hover:border-blue-700/50 hover:bg-blue-900/10"
+        }`}
+      >
+        <div className={`w-10 h-10 rounded-lg flex items-center justify-center font-black text-xl shrink-0 ${
+          isBintuNet ? "bg-blue-600 text-white" : "bg-slate-800 text-slate-500"
+        }`}>B</div>
+        <div className="flex flex-col gap-0.5 flex-1 min-w-0">
+          <div className="flex items-center gap-2">
+            <span className={`text-xs font-black uppercase tracking-widest ${isBintuNet ? "text-blue-300" : "text-slate-300"}`}>BINTUNET LIVE</span>
+            {isBintuNet && (
+              <span className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-green-900/50 border border-green-700/50 text-green-400 text-[9px] font-bold">
+                <span className="w-1.5 h-1.5 rounded-full bg-green-400 animate-pulse inline-block" />ACTIVE
+              </span>
+            )}
+          </div>
+          <span className="text-[9px] text-slate-500 leading-tight">Chat cards · Subscriber counter · Support QR · News ticker · Platform icons</span>
+        </div>
+        <div className={`shrink-0 w-5 h-5 rounded-full border-2 flex items-center justify-center transition-all ${
+          isBintuNet ? "border-blue-500 bg-blue-500" : "border-slate-600"
+        }`}>
+          {isBintuNet && <Check className="w-3 h-3 text-white" />}
+        </div>
+      </button>
+
+      {/* Classic Preset */}
+      <button
+        onClick={() => set({ overlayLayout: "classic" })}
+        className={`w-full flex items-center gap-3 p-3 rounded-lg border-2 transition-all text-left ${
+          !isBintuNet
+            ? "border-slate-500 bg-slate-800/40"
+            : "border-slate-800 bg-slate-900/30 hover:border-slate-600"
+        }`}
+      >
+        <div className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${
+          !isBintuNet ? "bg-slate-700 text-slate-300" : "bg-slate-900 text-slate-600"
+        }`}>
+          <Layers className="w-5 h-5" />
+        </div>
+        <div className="flex flex-col gap-0.5 flex-1 min-w-0">
+          <div className="flex items-center gap-2">
+            <span className={`text-xs font-bold uppercase tracking-widest ${!isBintuNet ? "text-slate-300" : "text-slate-600"}`}>CLASSIC</span>
+            {!isBintuNet && (
+              <span className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-400 text-[9px] font-bold">ACTIVE</span>
+            )}
+          </div>
+          <span className="text-[9px] text-slate-600 leading-tight">Lower thirds · Ticker · Message box · Logo · QR code</span>
+        </div>
+        <div className={`shrink-0 w-5 h-5 rounded-full border-2 flex items-center justify-center transition-all ${
+          !isBintuNet ? "border-slate-400 bg-slate-400" : "border-slate-700"
+        }`}>
+          {!isBintuNet && <Check className="w-3 h-3 text-slate-900" />}
+        </div>
+      </button>
+
+      {isBintuNet && (
+        <>
+          <div className="w-full h-px bg-slate-800" />
+          <SectionTitle>BintuNet Branding</SectionTitle>
+          <FieldRow label="Channel Name">
+            <Input value={draft.overlayChannelName} onChange={(e) => set({ overlayChannelName: e.target.value })}
+              placeholder="BINTUNET" className="h-7 text-xs bg-slate-900 border-slate-700 text-white" />
+          </FieldRow>
+          <FieldRow label="Ticker Text">
+            <Input value={draft.overlayTickerText} onChange={(e) => set({ overlayTickerText: e.target.value })}
+              placeholder="Breaking news here…"
+              className="h-7 text-xs bg-slate-900 border-slate-700 text-white" />
+          </FieldRow>
+          <FieldRow label="YouTube Channel ID">
+            <Input value={draft.youtubeChannelId} onChange={(e) => set({ youtubeChannelId: e.target.value })}
+              placeholder="UCxxxxxxxxxxxxxxxx"
+              className="h-7 text-xs bg-slate-900 border-slate-700 text-white font-mono" />
+          </FieldRow>
+          <div className="p-2 rounded border border-amber-800/40 bg-amber-900/10 text-[9px] text-amber-400 leading-relaxed">
+            ⚠ After applying TAKE, restart the stream for FFmpeg to render the new overlay.
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════
 // MULTIVIEW
 // ═══════════════════════════════════════════════════════════════════
 
@@ -1118,7 +1298,7 @@ function AdminStreamOverlay({ stream, onUpdate, onRestart }: {
   const [takeMode, setTakeMode]     = useState<"take"|"cut"|"auto"|null>(null);
   const [autoCount, setAutoCount]   = useState(0);
   const [tookAt, setTookAt]         = useState<number|null>(null);
-  const [activeTab, setActiveTab]   = useState<TabId>("overlay");
+  const [activeTab, setActiveTab]   = useState<TabId>("preset");
   const [selWidget, setSelWidget]   = useState<string|null>(null);
   const [showBottom, setShowBottom] = useState(false);
   const [bottomTab, setBottomTab]   = useState<"chat"|"guests"|"analytics"|"media">("analytics");
@@ -1184,11 +1364,32 @@ function AdminStreamOverlay({ stream, onUpdate, onRestart }: {
     stream.sourceType === "youtube" ? (stream.youtubeSourceUrl  ? "YouTube" : "YouTube") :
                                       (stream.cameraDevice      || "Camera");
 
+  const isBintuNetLive = draft.overlayLayout === "bintunet-live";
+
   return (
     <div className="flex flex-col rounded-xl border border-slate-800 bg-[#060b14] overflow-hidden">
 
+      {/* ── BRAND BAR ─────────────────────────────────────────── */}
+      <div className={`flex items-center gap-2 px-4 py-1.5 border-b transition-colors ${
+        isBintuNetLive ? "border-blue-900/60 bg-gradient-to-r from-blue-950/60 via-[#0a1628] to-[#0a1628]" : "border-slate-800 bg-[#0a1628]"
+      }`}>
+        {isBintuNetLive ? (
+          <div className="flex items-center gap-2">
+            <div className="w-5 h-5 bg-blue-600 rounded flex items-center justify-center font-black text-white text-xs">B</div>
+            <span className="text-[10px] font-black tracking-widest text-blue-300 uppercase">BINTUNET LIVE</span>
+            <span className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-900/50 border border-blue-700/40 text-blue-400 text-[8px] font-bold">
+              <span className="w-1.5 h-1.5 rounded-full bg-blue-400 animate-pulse inline-block" />OVERLAY ACTIVE
+            </span>
+          </div>
+        ) : (
+          <span className="text-[10px] font-bold tracking-widest text-slate-500 uppercase">Overlay Control Room</span>
+        )}
+        <div className="flex-1" />
+        <span className="text-[9px] text-slate-600 uppercase tracking-wide font-semibold">BROADCAST SUITE</span>
+      </div>
+
       {/* ── TOP BAR ──────────────────────────────────────────── */}
-      <div className="flex items-center gap-3 px-4 py-2.5 border-b border-slate-800 bg-[#0a1628] flex-wrap gap-y-1.5">
+      <div className="flex items-center gap-3 px-4 py-2.5 border-b border-slate-800 bg-[#080f1e] flex-wrap gap-y-1.5">
         <div className="flex items-center gap-2 shrink-0">
           <div className="flex items-center gap-1.5 px-2 py-1 rounded bg-slate-800/60 border border-slate-700">
             {sourceIcon}
@@ -1291,6 +1492,7 @@ function AdminStreamOverlay({ stream, onUpdate, onRestart }: {
               ))}
             </div>
             <div className="p-3 overflow-y-auto" style={{ maxHeight: "210px" }}>
+              {activeTab === "preset"  && <PresetConfig draft={draft} set={set} />}
               {activeTab === "overlay" && (
                 <div className="flex flex-col gap-5">
                   <LowerThirdConfig draft={draft} set={set} />
