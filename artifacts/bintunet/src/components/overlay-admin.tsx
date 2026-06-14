@@ -1429,6 +1429,14 @@ export function OverlayAdmin({ streams, onUpdate, onRestart }: OverlayAdminProps
   const activeStreams = streams.filter((s) => s.status === "streaming" || s.status === "reconnecting");
   const isLive = activeStreams.some((s) => s.status === "streaming");
 
+  const prevActiveCount = useRef(0);
+  useEffect(() => {
+    if (activeStreams.length > 0 && prevActiveCount.current === 0) {
+      setOpen(true);
+    }
+    prevActiveCount.current = activeStreams.length;
+  }, [activeStreams.length]);
+
   const fetchInvite = useCallback(async () => {
     try {
       const res = await fetch("/api/invite", { credentials: "include" });
