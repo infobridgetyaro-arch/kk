@@ -7,7 +7,6 @@ import { useWebSocket } from "@/hooks/use-websocket";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
 import { StreamCard } from "@/components/stream-card";
-import { OverlayAdmin } from "@/components/overlay-admin";
 import { SubscriberWidget } from "@/components/subscriber-widget";
 import { Plus, Radio, LogOut, Wifi, WifiOff, Link, Copy, RefreshCw, X, Tv2 } from "lucide-react";
 import type { StreamConfig } from "@/types/schema";
@@ -346,8 +345,6 @@ export default function Dashboard() {
       </header>
 
       <main className="max-w-5xl mx-auto px-4 py-6 space-y-6">
-        <OverlayAdmin streams={streams} onUpdate={updateStream} onRestart={restartStream} />
-
         <div className="flex items-center justify-between gap-2">
           <div>
             <h2 className="text-xl font-semibold">Streams</h2>
