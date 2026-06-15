@@ -56,6 +56,48 @@ function sendStatus(streamId: string, status: string) {
   broadcast({ type: "status", streamId, data: status });
 }
 
+function buildAnimatedGradient(W: number, H: number, fps: number): string {
+  // Helper: Gaussian weight for a blob centered at (cx,cy) with soft radius s
+  const gauss = (cx: string, cy: string, s: string) =>
+    `exp(-((X-(${cx}))^2+(Y-(${cy}))^2)/(2*(${s})^2))`;
+
+  // Blob 1 — violet/purple, drifts slowly around top-left
+  const g1 = gauss(
+    `W*(0.12+0.10*sin(T*0.30))`,
+    `H*(0.13+0.09*sin(T*0.25+0.5))`,
+    `W*0.28`,
+  );
+  // Blob 2 — cyan, drifts around bottom-right (opposite phase)
+  const g2 = gauss(
+    `W*(0.80+0.09*cos(T*0.22))`,
+    `H*(0.82+0.08*sin(T*0.28+1.2))`,
+    `W*0.31`,
+  );
+  // Blob 3 — magenta, gentle orbit around centre
+  const g3 = gauss(
+    `W*(0.50+0.07*sin(T*0.35+1.0))`,
+    `H*(0.44+0.07*cos(T*0.32))`,
+    `W*0.23`,
+  );
+  // Blob 4 — deep indigo accent, top-right counter-drift
+  const g4 = gauss(
+    `W*(0.82+0.06*sin(T*0.18+2.0))`,
+    `H*(0.14+0.06*cos(T*0.20+0.8))`,
+    `W*0.22`,
+  );
+
+  // Additive RGB mix — purple(109,40,217) + cyan(8,145,178) + magenta(200,20,160) + indigo(60,0,200)
+  const r = `min(255,4  + 109*${g1} + 8*${g2}   + 200*${g3} + 60*${g4})`;
+  const g = `min(255,0  + 40*${g1}  + 145*${g2}  + 20*${g3}  + 0*${g4})`;
+  const b = `min(255,16 + 217*${g1} + 178*${g2}  + 160*${g3} + 200*${g4})`;
+
+  return [
+    `nullsrc=size=${W}x${H}:r=${fps}`,
+    `geq=r='${r}':g='${g}':b='${b}'`,
+    `format=yuv420p`,
+  ].join(",");
+}
+
 function buildFFmpegArgs(
   stream: StreamConfig,
   inputUrl: string,
@@ -138,9 +180,7 @@ function buildFFmpegArgs(
     : `scale=trunc(${scaleH}*iw/ih/2)*2:${scaleH},setsar=1`;
 
   const gradientFilter = [
-    `color=c=#0f0c29:s=${scaleW}x${scaleH}[_c1]`,
-    `color=c=#24243e:s=${scaleW}x${scaleH}[_c2]`,
-    `[_c1][_c2]blend=all_expr='A*(1-Y/H)+B*(Y/H)',format=yuv420p[_bg]`,
+    `${buildAnimatedGradient(scaleW, scaleH, fps)}[_bg]`,
     `[0:v]${scaleExpr}[_fg]`,
     `[_bg][_fg]overlay=(W-w)/2:(H-h)/2[_vout]`,
   ].join(";");
