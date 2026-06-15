@@ -57,45 +57,64 @@ function sendStatus(streamId: string, status: string) {
 }
 
 function buildAnimatedGradient(W: number, H: number, fps: number): string {
-  // Helper: Gaussian weight for a blob centered at (cx,cy) with soft radius s
-  const gauss = (cx: string, cy: string, s: string) =>
-    `exp(-((X-(${cx}))^2+(Y-(${cy}))^2)/(2*(${s})^2))`;
+  // Uses drawbox (cheap rectangle fills) + a single gblur pass (O(N) IIR, not per-pixel exp()).
+  // drawbox x/y support time expressions via the 't' variable (timestamp in seconds).
+  // 'thickness=fill' makes each box a solid fill rather than just an outline.
+  const parts: string[] = [];
 
-  // Blob 1 — violet/purple, drifts slowly around top-left
-  const g1 = gauss(
-    `W*(0.12+0.10*sin(T*0.30))`,
-    `H*(0.13+0.09*sin(T*0.25+0.5))`,
-    `W*0.28`,
+  // Dark violet base canvas
+  parts.push(`color=c=0x040010:s=${W}x${H}:r=${fps}`);
+
+  // Blob 1 — purple/violet, drifts around top-left
+  const p1x  = -Math.round(W * 0.12);
+  const p1y  = -Math.round(H * 0.12);
+  const p1w  =  Math.round(W * 0.68);
+  const p1h  =  Math.round(H * 0.68);
+  const p1dx =  Math.round(W * 0.10);
+  const p1dy =  Math.round(H * 0.09);
+  parts.push(
+    `drawbox=x='${p1x}+${p1dx}*sin(t*0.30)':y='${p1y}+${p1dy}*sin(t*0.25+0.5)':w=${p1w}:h=${p1h}:color=0x6d28d9@0.55:thickness=fill`,
   );
+
   // Blob 2 — cyan, drifts around bottom-right (opposite phase)
-  const g2 = gauss(
-    `W*(0.80+0.09*cos(T*0.22))`,
-    `H*(0.82+0.08*sin(T*0.28+1.2))`,
-    `W*0.31`,
+  const p2x  =  Math.round(W * 0.42);
+  const p2y  =  Math.round(H * 0.42);
+  const p2w  =  Math.round(W * 0.72);
+  const p2h  =  Math.round(H * 0.72);
+  const p2dx =  Math.round(W * 0.08);
+  const p2dy =  Math.round(H * 0.07);
+  parts.push(
+    `drawbox=x='${p2x}+${p2dx}*cos(t*0.22)':y='${p2y}+${p2dy}*sin(t*0.28+1.2)':w=${p2w}:h=${p2h}:color=0x0891b2@0.45:thickness=fill`,
   );
-  // Blob 3 — magenta, gentle orbit around centre
-  const g3 = gauss(
-    `W*(0.50+0.07*sin(T*0.35+1.0))`,
-    `H*(0.44+0.07*cos(T*0.32))`,
-    `W*0.23`,
+
+  // Blob 3 — magenta accent, gentle orbit around centre
+  const p3x  =  Math.round(W * 0.26);
+  const p3y  =  Math.round(H * 0.22);
+  const p3w  =  Math.round(W * 0.48);
+  const p3h  =  Math.round(H * 0.56);
+  const p3dx =  Math.round(W * 0.06);
+  const p3dy =  Math.round(H * 0.06);
+  parts.push(
+    `drawbox=x='${p3x}+${p3dx}*sin(t*0.35+1.0)':y='${p3y}+${p3dy}*cos(t*0.32)':w=${p3w}:h=${p3h}:color=0xc8149e@0.50:thickness=fill`,
   );
+
   // Blob 4 — deep indigo accent, top-right counter-drift
-  const g4 = gauss(
-    `W*(0.82+0.06*sin(T*0.18+2.0))`,
-    `H*(0.14+0.06*cos(T*0.20+0.8))`,
-    `W*0.22`,
+  const p4x  =  Math.round(W * 0.44);
+  const p4y  = -Math.round(H * 0.08);
+  const p4w  =  Math.round(W * 0.65);
+  const p4h  =  Math.round(H * 0.55);
+  const p4dx =  Math.round(W * 0.07);
+  const p4dy =  Math.round(H * 0.06);
+  parts.push(
+    `drawbox=x='${p4x}+${p4dx}*sin(t*0.18+2.0)':y='${p4y}+${p4dy}*cos(t*0.20+0.8)':w=${p4w}:h=${p4h}:color=0x3c00c8@0.40:thickness=fill`,
   );
 
-  // Additive RGB mix — purple(109,40,217) + cyan(8,145,178) + magenta(200,20,160) + indigo(60,0,200)
-  const r = `min(255,4  + 109*${g1} + 8*${g2}   + 200*${g3} + 60*${g4})`;
-  const g = `min(255,0  + 40*${g1}  + 145*${g2}  + 20*${g3}  + 0*${g4})`;
-  const b = `min(255,16 + 217*${g1} + 178*${g2}  + 160*${g3} + 200*${g4})`;
+  // Single gblur pass — O(N) IIR, converts hard rectangle edges into soft glowing blobs.
+  // sigma=60 gives ~180px feather on a 480px-wide frame; steps=2 keeps edges smooth.
+  parts.push(`gblur=sigma=60:steps=2`);
+  parts.push(`format=yuv420p`);
 
-  return [
-    `nullsrc=size=${W}x${H}:r=${fps}`,
-    `geq=r='${r}':g='${g}':b='${b}'`,
-    `format=yuv420p`,
-  ].join(",");
+  return parts.join(",");
 }
 
 function buildFFmpegArgs(
