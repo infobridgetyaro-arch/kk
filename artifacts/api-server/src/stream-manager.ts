@@ -131,11 +131,16 @@ function buildFFmpegArgs(
 
   args.push("-threads", "2");
 
-  args.push(
-    "-vf",
-    `scale=${scaleW}:${scaleH}:force_original_aspect_ratio=decrease,pad=${scaleW}:${scaleH}:(ow-iw)/2:(oh-ih)/2`,
-  );
-  args.push("-map", "0:v");
+  const gradientFilter = [
+    `color=c=#0f0c29:s=${scaleW}x${scaleH}[_c1]`,
+    `color=c=#24243e:s=${scaleW}x${scaleH}[_c2]`,
+    `[_c1][_c2]blend=all_expr='A*(1-Y/H)+B*(Y/H)',format=yuv420p[_bg]`,
+    `[0:v]scale=${scaleW}:${scaleH}:force_original_aspect_ratio=decrease,setsar=1[_fg]`,
+    `[_bg][_fg]overlay=(W-w)/2:(H-h)/2[_vout]`,
+  ].join(";");
+
+  args.push("-filter_complex", gradientFilter);
+  args.push("-map", "[_vout]");
   args.push("-map", "0:a?");
 
   args.push(
@@ -151,7 +156,6 @@ function buildFFmpegArgs(
     "-g", String(fps * 2),
     "-r", String(fps),
     "-flags", "+global_header",
-    "-flvflags", "no_duration_filesize",
   );
 
   args.push(
@@ -166,9 +170,11 @@ function buildFFmpegArgs(
   );
 
   if (outputs.length === 1) {
-    args.push("-f", "flv", outputs[0]);
+    args.push("-f", "flv", "-flvflags", "no_duration_filesize", outputs[0]);
   } else {
-    const teeOutputs = outputs.map((o) => `[f=flv]${o}`).join("|");
+    const teeOutputs = outputs
+      .map((o) => `[f=flv:flvflags=no_duration_filesize:onfail=ignore]${o}`)
+      .join("|");
     args.push("-f", "tee", teeOutputs);
   }
 
