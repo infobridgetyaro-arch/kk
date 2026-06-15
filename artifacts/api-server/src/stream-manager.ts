@@ -13,6 +13,7 @@ interface StreamProcess {
   watchdog?: NodeJS.Timeout;
   inputUrl?: string;
   sourceType?: string;
+  urlExpired?: boolean; // true when FFmpeg reported a 404/403 on the input URL
 }
 
 const activeStreams = new Map<string, StreamProcess>();
@@ -172,14 +173,12 @@ function buildFFmpegArgs(
       }
     }
   } else if (sourceType === "youtube") {
-    if (!isHls) {
-      args.push("-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "10");
-    }
+    // YouTube live is almost always HLS — skip reconnect for FLV since the CDN token
+    // expires and reconnecting to the same URL would just loop on 404s.
     args.push("-i", inputUrl);
   } else {
-    if (!isHls) {
-      args.push("-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "10");
-    }
+    // TikTok: signed FLV/HLS CDN URLs expire quickly. Do NOT use -reconnect here —
+    // on a 404 we want FFmpeg to exit immediately so auto-restart fetches a fresh URL.
     args.push(
       "-user_agent",
       "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -368,6 +367,28 @@ export async function startStream(streamId: string) {
           }
           return;
         }
+
+        // Detect expired/invalid CDN URL (TikTok/YouTube signed URLs have short TTLs).
+        // Mark the process so handleProcessExit can restart immediately with a fresh URL.
+        if (
+          trimmed.includes("HTTP error 404") ||
+          trimmed.includes("HTTP error 403") ||
+          trimmed.includes("404 Not Found") ||
+          trimmed.includes("403 Forbidden")
+        ) {
+          const proc = activeStreams.get(streamId);
+          if (proc) proc.urlExpired = true;
+          sendLog(streamId, `Stream URL expired or unavailable — fetching fresh URL on restart...`);
+          return;
+        }
+
+        // Suppress noisy-but-harmless lines
+        if (
+          trimmed.includes("Last message repeated") ||
+          trimmed.includes("moov atom not found") ||
+          trimmed === ""
+        ) return;
+
         sendLog(streamId, `[ffmpeg] ${trimmed}`);
       });
     });
@@ -437,7 +458,10 @@ function handleProcessExit(streamId: string, code: number | null) {
   } catch {}
 
   if (proc.autoRestart && storage.getStream(streamId)) {
-    sendLog(streamId, "Auto-restart enabled. Retrying in 10 seconds...");
+    // URL-expiry failures get a fast retry (3 s) — a fresh signed URL is needed ASAP.
+    // Genuine stream drops use 10 s to give the source time to recover.
+    const delay = proc.urlExpired ? 3000 : 10000;
+    sendLog(streamId, `Auto-restart enabled. Retrying in ${delay / 1000}s...`);
     sendStatus(streamId, "reconnecting");
     setTimeout(() => {
       if (storage.getStream(streamId)) {
@@ -446,7 +470,7 @@ function handleProcessExit(streamId: string, code: number | null) {
           sendStatus(streamId, "error");
         });
       }
-    }, 10000);
+    }, delay);
   } else {
     sendStatus(streamId, code === 0 ? "idle" : "error");
   }
