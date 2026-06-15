@@ -131,11 +131,17 @@ function buildFFmpegArgs(
 
   args.push("-threads", "2");
 
+  // Mobile: anchor width → video always touches left/right edges, gradient fills top/bottom only
+  // Desktop: anchor height → video always touches top/bottom edges, gradient fills left/right only
+  const scaleExpr = isVertical
+    ? `scale=${scaleW}:trunc(${scaleW}*ih/iw/2)*2,setsar=1`
+    : `scale=trunc(${scaleH}*iw/ih/2)*2:${scaleH},setsar=1`;
+
   const gradientFilter = [
     `color=c=#0f0c29:s=${scaleW}x${scaleH}[_c1]`,
     `color=c=#24243e:s=${scaleW}x${scaleH}[_c2]`,
     `[_c1][_c2]blend=all_expr='A*(1-Y/H)+B*(Y/H)',format=yuv420p[_bg]`,
-    `[0:v]scale=${scaleW}:${scaleH}:force_original_aspect_ratio=decrease,setsar=1[_fg]`,
+    `[0:v]${scaleExpr}[_fg]`,
     `[_bg][_fg]overlay=(W-w)/2:(H-h)/2[_vout]`,
   ].join(";");
 
