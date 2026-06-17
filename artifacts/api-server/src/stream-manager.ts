@@ -24,6 +24,11 @@ const wsClients = new Set<WebSocket>();
 // Current overlay state shared across all renderers
 let currentOverlayState: OverlayState = defaultOverlayState();
 
+// Camera page links: streamId → public URL (set by routes when a token is generated)
+const cameraLinks = new Map<string, string>();
+export function setCameraLink(streamId: string, url: string) { cameraLinks.set(streamId, url); }
+export function clearCameraLink(streamId: string) { cameraLinks.delete(streamId); }
+
 export function addWSClient(ws: WebSocket) {
   wsClients.add(ws);
   ws.on("close", () => wsClients.delete(ws));
@@ -367,6 +372,11 @@ export async function startStream(streamId: string) {
             gotFrames = true;
             sendLog(streamId, `Streaming! Encoding and forwarding frames...`);
             sendStatus(streamId, "streaming");
+            // Notify frontend of camera page link if one was registered for this stream
+            const camUrl = cameraLinks.get(streamId);
+            if (camUrl) {
+              broadcastStream(streamId, "camera_link", { url: camUrl });
+            }
           }
           const now = Date.now();
           if (now - lastProgressLog > 30000) {
@@ -487,7 +497,11 @@ function handleProcessExit(streamId: string, code: number | null) {
       }
     }, delay);
   } else {
-    sendStatus(streamId, code === 0 ? "idle" : "error");
+    // Stream ended without auto-restart — clear all data and remove from dashboard
+    clearCameraLink(streamId);
+    broadcastStream(streamId, "chat_clear", {});
+    storage.deleteStream(streamId);
+    broadcast({ type: "deleted", streamId, data: {} });
   }
 }
 
@@ -497,6 +511,7 @@ export function stopStream(streamId: string) {
 
   sendLog(streamId, "Stopping stream...");
   proc.autoRestart = false;
+  clearCameraLink(streamId);
   if (proc.watchdog) clearTimeout(proc.watchdog);
   proc.renderer?.stop();
 

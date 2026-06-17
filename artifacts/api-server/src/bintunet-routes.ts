@@ -13,6 +13,8 @@ import {
   addWSClient,
   broadcastGlobal,
   updateStreamOverlays,
+  setCameraLink,
+  clearCameraLink,
 } from "./stream-manager";
 import { getTikTokStreamUrl } from "./tiktok-extractor";
 import { startLiveCountPolling, stopLiveCountPolling, getLiveChatId, fetchLiveChat } from "./youtube-counter";
@@ -326,7 +328,9 @@ export async function registerBintunetRoutes(
         (req.get("x-forwarded-proto") as string | undefined)?.split(",")[0].trim() ||
         req.protocol;
       const host = req.get("x-forwarded-host") || req.get("host");
-      res.json({ token, url: `${proto}://${host}/camera/${token}` });
+      const url = `${proto}://${host}/camera/${token}`;
+      setCameraLink(streamId, url);
+      res.json({ token, url });
     }
   );
 

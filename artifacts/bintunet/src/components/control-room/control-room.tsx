@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import {
   Newspaper, Megaphone, Coffee, MessageSquare, BarChart2, Users,
   ChevronDown, ChevronUp, Radio, ExternalLink, Play, Square,
@@ -251,6 +251,7 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
     subsOverlayActive: false, subsStyle: "HUD", subsPosition: { x: 88, y: 2 }, subsGoal: 1000000,
     chatBurnActive: false, chatBurnStyle: "Bubble", chatBurnPosition: { x: 2, y: 62 },
   });
+  const debounceRef = useRef<NodeJS.Timeout | null>(null);
 
   useEffect(() => {
     fetch("/api/broadcast", { credentials: "include" })
@@ -262,6 +263,13 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
   const update = useCallback((patch: Partial<BroadcastState>) => {
     setBs((prev) => ({ ...prev, ...patch }));
     pushBroadcast(patch);
+  }, []);
+
+  // Debounced update for sliders — updates local state instantly, sends network call after 150 ms idle
+  const updateSlider = useCallback((patch: Partial<BroadcastState>) => {
+    setBs((prev) => ({ ...prev, ...patch }));
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    debounceRef.current = setTimeout(() => pushBroadcast(patch), 150);
   }, []);
 
   const activeStreams = streams.filter((s) => s.status === "streaming");
@@ -414,7 +422,7 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                 pos={bs.subsPosition}
                 label="Position on screen"
                 accent="#818cf8"
-                onChange={(p) => update({ subsPosition: p })}
+                onChange={(p) => updateSlider({ subsPosition: p })}
               />
 
               <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
@@ -486,7 +494,7 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                 pos={bs.chatBurnPosition}
                 label="Position on screen"
                 accent="#34d399"
-                onChange={(p) => update({ chatBurnPosition: p })}
+                onChange={(p) => updateSlider({ chatBurnPosition: p })}
               />
 
               <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
@@ -521,7 +529,7 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                 pos={bs.newsPosition}
                 label="Position on screen"
                 accent="#667eea"
-                onChange={(p) => update({ newsPosition: p })}
+                onChange={(p) => updateSlider({ newsPosition: p })}
               />
               <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
                 <ToggleButton
@@ -556,7 +564,7 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                 pos={bs.adPosition}
                 label="Position on screen"
                 accent="#f093fb"
-                onChange={(p) => update({ adPosition: p })}
+                onChange={(p) => updateSlider({ adPosition: p })}
               />
               <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
                 <ToggleButton

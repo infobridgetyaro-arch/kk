@@ -199,7 +199,33 @@ export default function Dashboard() {
         }
       }
     });
-    return () => { unsubLog(); unsubStatus(); unsubStats(); unsubChat(); };
+    // Stream ended naturally (FFmpeg exited, no auto-restart) → remove card
+    const unsubDeleted = subscribe("deleted", (msg) => {
+      if (msg.streamId) {
+        const id = msg.streamId!;
+        setStreams((prev) => prev.filter((s) => s.id !== id));
+        setStreamLogs((prev) => { const n = { ...prev }; delete n[id]; return n; });
+        setStreamStats((prev) => { const n = { ...prev }; delete n[id]; return n; });
+        setStreamChat((prev) => { const n = { ...prev }; delete n[id]; return n; });
+      }
+    });
+    // Camera stream went live — show a toast with the phone link
+    const unsubCameraLink = subscribe("camera_link", (msg) => {
+      if (msg.streamId && msg.data?.url) {
+        toast({
+          title: "Camera stream is live!",
+          description: (
+            <span>
+              Open on your phone:{" "}
+              <a href={msg.data.url} target="_blank" rel="noopener noreferrer" className="underline font-medium">
+                {msg.data.url}
+              </a>
+            </span>
+          ) as any,
+        });
+      }
+    });
+    return () => { unsubLog(); unsubStatus(); unsubStats(); unsubChat(); unsubDeleted(); unsubCameraLink(); };
   }, [subscribe, seenChatIds]);
 
   const addStream = async () => {

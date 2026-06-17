@@ -179,9 +179,10 @@ function CameraGuide() {
   );
 }
 
-function CameraLinkButton({ streamId, onFillDevice }: { streamId: string; onFillDevice?: (url: string) => void }) {
+function CameraLinkButton({ streamId }: { streamId: string }) {
   const { toast } = useToast();
   const [loading, setLoading] = useState(false);
+  const [cameraUrl, setCameraUrl] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
   const generate = async () => {
@@ -190,32 +191,57 @@ function CameraLinkButton({ streamId, onFillDevice }: { streamId: string; onFill
       const res = await fetch(`/api/streams/${streamId}/camera-token`, { credentials: "include" });
       if (!res.ok) throw new Error("Failed to generate link");
       const data = await res.json();
-      onFillDevice?.(data.url);
+      setCameraUrl(data.url);
       await navigator.clipboard.writeText(data.url);
       setCopied(true);
       setTimeout(() => setCopied(false), 3000);
-      toast({ title: "Camera link generated!", description: "Link filled in the field above and copied to clipboard." });
+      toast({ title: "Camera link ready!", description: "Copied to clipboard. Open on your phone when streaming starts." });
     } catch (e: any) {
       toast({ title: "Error", description: e.message, variant: "destructive" });
     }
     setLoading(false);
   };
 
+  const copyUrl = async () => {
+    if (!cameraUrl) return;
+    await navigator.clipboard.writeText(cameraUrl);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
   return (
-    <Button
-      variant="outline"
-      size="sm"
-      onClick={generate}
-      disabled={loading}
-      className="gap-1.5 text-xs h-8"
-      data-testid={`button-camera-link-${streamId}`}
-    >
-      {copied ? (
-        <><Check className="w-3.5 h-3.5 text-emerald-500" /> Copied!</>
-      ) : (
-        <><Link2 className="w-3.5 h-3.5" /> Generate Link</>
+    <div className="space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-xs text-muted-foreground">Generate a phone-friendly link to monitor this stream's chat and status.</p>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={generate}
+          disabled={loading}
+          className="gap-1.5 text-xs h-8 shrink-0"
+          data-testid={`button-camera-link-${streamId}`}
+        >
+          {loading ? (
+            <><Link2 className="w-3.5 h-3.5 animate-pulse" /> Generating…</>
+          ) : (
+            <><Link2 className="w-3.5 h-3.5" /> Generate Link</>
+          )}
+        </Button>
+      </div>
+      {cameraUrl && (
+        <div className="flex items-center gap-2 rounded-md border bg-muted/40 px-3 py-2">
+          <span className="flex-1 text-xs font-mono text-muted-foreground truncate" title={cameraUrl}>{cameraUrl}</span>
+          <Button variant="ghost" size="icon" className="w-6 h-6 shrink-0" onClick={copyUrl} title="Copy link">
+            {copied ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+          </Button>
+          <a href={cameraUrl} target="_blank" rel="noopener noreferrer" title="Open on phone">
+            <Button variant="ghost" size="icon" className="w-6 h-6 shrink-0">
+              <Link2 className="w-3 h-3" />
+            </Button>
+          </a>
+        </div>
       )}
-    </Button>
+    </div>
   );
 }
 
@@ -403,13 +429,7 @@ export function StreamCard({
                       Enter a local device path or any RTSP/HTTP stream URL
                     </p>
                   </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="text-xs text-muted-foreground">Click to generate a link — auto-fills the field above and copies to clipboard.</p>
-                    <CameraLinkButton
-                      streamId={stream.id}
-                      onFillDevice={(url) => !isActive && onUpdate(stream.id, { cameraDevice: url })}
-                    />
-                  </div>
+                  <CameraLinkButton streamId={stream.id} />
                   <CameraGuide />
                 </div>
               )}
