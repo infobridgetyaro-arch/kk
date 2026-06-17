@@ -82,6 +82,25 @@ export class OverlayRenderer {
   private running = false;
   private t0 = 0;
 
+  // ── Smooth transition alphas ─────────────────────────────────────────────
+  // Each value is the *current rendered* opacity for that panel (0–1).
+  // Every frame it is lerped toward the target (0 or 1), giving a fade
+  // instead of a hard cut that would spike the encoder's delta and cause
+  // artifacts or dropped streams.
+  private readonly FADE_SPEED = 0.18; // per frame at 10 fps ≈ 550 ms fade
+  private alphas = {
+    news:     0,
+    ad:       0,
+    break:    0,
+    stats:    0,
+    subs:     0,
+    chatBurn: 0,
+  };
+
+  // Used by drawFloatChat so it can multiply the panel-level fade with its
+  // own per-message fade rather than overwriting globalAlpha.
+  private _panelAlpha = 1;
+
   constructor(w: number, h: number, state: OverlayState) {
     this.W = w;
     this.H = h;
@@ -137,20 +156,62 @@ export class OverlayRenderer {
     return Math.round((pct / 100) * dim);
   }
 
+  // ── Helpers ───────────────────────────────────────────────────────────────
+
+  private stepAlpha(cur: number, target: number): number {
+    if (cur < target) return Math.min(1, cur + this.FADE_SPEED);
+    if (cur > target) return Math.max(0, cur - this.FADE_SPEED);
+    return cur;
+  }
+
+  // Draws fn() at the given panel-level opacity, handling save/restore so
+  // that internal globalAlpha assignments inside draw methods don't escape.
+  private withPanelAlpha(alpha: number, fn: () => void): void {
+    if (alpha < 0.01) return;
+    const { ctx } = this;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    this._panelAlpha = alpha;
+    fn();
+    ctx.restore();
+    this._panelAlpha = 1;
+  }
+
   private renderFrame(): Buffer {
     const { ctx, W, H, state } = this;
     ctx.clearRect(0, 0, W, H);
     const t = this.elapsed();
 
-    if (state.breakActive) {
-      this.drawBreak(t);
-    } else {
-      if (state.adActive) this.drawAd();
-      if (state.newsActive) this.drawNews(t);
-      if (state.subsOverlayActive && state.subs) this.drawSubsOverlay(t);
-      if (state.chatBurnActive && state.chatBurnMessages.length > 0) this.drawChatBurn(t);
-      this.drawStats();
-    }
+    // ── Advance fade alphas toward their targets ────────────────────────────
+    // Non-break panels are visible when break is NOT active.  During a break
+    // fade-in the normal overlays also fade out so the transition is clean.
+    const wantBreak = state.breakActive ? 1 : 0;
+    // Normal overlays fade out as break fades in (1 - breakAlpha) keeps the
+    // pixel-delta small for the encoder during both directions of transition.
+    const nonBreakScale = 1 - this.alphas.break;
+
+    this.alphas.news     = this.stepAlpha(this.alphas.news,     state.newsActive     && !state.breakActive ? 1 : 0);
+    this.alphas.ad       = this.stepAlpha(this.alphas.ad,       state.adActive       && !state.breakActive ? 1 : 0);
+    this.alphas.subs     = this.stepAlpha(this.alphas.subs,     state.subsOverlayActive && !!state.subs && !state.breakActive ? 1 : 0);
+    this.alphas.chatBurn = this.stepAlpha(this.alphas.chatBurn, state.chatBurnActive  && state.chatBurnMessages.length > 0 && !state.breakActive ? 1 : 0);
+    this.alphas.stats    = this.stepAlpha(this.alphas.stats,    !!(state.subs || state.viewers) && !state.breakActive ? 1 : 0);
+    this.alphas.break    = this.stepAlpha(this.alphas.break,    wantBreak);
+
+    // ── Draw non-break layers (fade out as break fades in) ──────────────────
+    const adA       = this.alphas.ad       * nonBreakScale;
+    const newsA     = this.alphas.news     * nonBreakScale;
+    const subsA     = this.alphas.subs     * nonBreakScale;
+    const chatBurnA = this.alphas.chatBurn * nonBreakScale;
+    const statsA    = this.alphas.stats    * nonBreakScale;
+
+    this.withPanelAlpha(adA,       () => this.drawAd());
+    this.withPanelAlpha(newsA,     () => this.drawNews(t));
+    this.withPanelAlpha(subsA,     () => this.drawSubsOverlay(t));
+    this.withPanelAlpha(chatBurnA, () => this.drawChatBurn(t));
+    this.withPanelAlpha(statsA,    () => this.drawStats());
+
+    // ── Draw break screen on top (fades over everything) ───────────────────
+    this.withPanelAlpha(this.alphas.break, () => this.drawBreak(t));
 
     return this.canvas.toBuffer("image/png");
   }
@@ -477,7 +538,9 @@ export class OverlayRenderer {
         : 1;
       if (alpha <= 0) continue;
 
-      ctx.globalAlpha = alpha;
+      // Multiply with the outer panel fade so toggling chatBurnActive still
+      // fades this element smoothly rather than snapping.
+      ctx.globalAlpha = this._panelAlpha * alpha;
 
       // Shadow
       ctx.fillStyle = "rgba(0,0,0,0.6)";
