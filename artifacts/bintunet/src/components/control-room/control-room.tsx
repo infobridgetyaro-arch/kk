@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import {
   Newspaper, Megaphone, Coffee, MessageSquare, BarChart2, Users,
   ChevronDown, ChevronUp, Radio, ExternalLink, Play, Square, Image,
-  Monitor, Smartphone, X,
+  Monitor, Smartphone, X, Bell,
 } from "lucide-react";
 import { StatsPanel } from "./stats-panel";
 
@@ -42,6 +42,7 @@ interface BroadcastState {
   newsActive: boolean;
   newsText: string;
   newsStyle: string;
+  newsAnimation: string;
   newsPosition: OverlayPosition;
   adActive: boolean;
   adText: string;
@@ -58,9 +59,22 @@ interface BroadcastState {
   subsStyle: string;
   subsPosition: OverlayPosition;
   subsGoal: number;
+  subChartActive: boolean;
+  subChartData: number[];
+  subChartPosition: OverlayPosition;
+  mobileSubChartPosition: OverlayPosition;
+  subAlertActive: boolean;
+  subAlertMessage: string;
   chatBurnActive: boolean;
   chatBurnStyle: string;
   chatBurnPosition: OverlayPosition;
+  superChatMessages: Array<{ user: string; amount: string; text: string; color: string; ts: number }>;
+  guestNameActive: boolean;
+  guestName: string;
+  guestTitle: string;
+  guestStyle: string;
+  guestPosition: OverlayPosition;
+  mobileGuestPosition: OverlayPosition;
   bgGradientActive: boolean;
   bgGradient1: string;
   bgGradient2: string;
@@ -78,7 +92,7 @@ interface ControlRoomProps {
   streamChat: Record<string, ChatMessage[]>;
 }
 
-type Tab = "news" | "ads" | "break" | "chat" | "stats" | "subs" | "bg";
+type Tab = "news" | "ads" | "break" | "chat" | "stats" | "subs" | "bg" | "alerts";
 type EditMode = "desktop" | "mobile";
 
 const TABS: { id: Tab; label: string; icon: React.ReactNode; accent: string }[] = [
@@ -86,17 +100,34 @@ const TABS: { id: Tab; label: string; icon: React.ReactNode; accent: string }[] 
   { id: "subs",   label: "Subs",      icon: <Users size={13} />,         accent: "#818cf8" },
   { id: "chat",   label: "Chat",      icon: <MessageSquare size={13} />, accent: "#34d399" },
   { id: "news",   label: "News",      icon: <Newspaper size={13} />,     accent: "#667eea" },
+  { id: "alerts", label: "Alerts",    icon: <Bell size={13} />,          accent: "#f97316" },
   { id: "ads",    label: "Ads",       icon: <Megaphone size={13} />,     accent: "#f093fb" },
   { id: "break",  label: "Break",     icon: <Coffee size={13} />,        accent: "#f59e0b" },
   { id: "bg",     label: "BG",        icon: <Image size={13} />,         accent: "#fb7185" },
 ];
 
-const NEWS_STYLES       = ["Ticker", "Breaking", "Lower Third", "Spotlight", "Crawl"] as const;
+const NEWS_STYLES       = ["Ticker", "Breaking", "Lower Third", "Spotlight", "Crawl", "Pop-up", "Scroll Banner"] as const;
+const NEWS_ANIMATIONS   = ["None", "Fade", "→", "←", "↓", "↙", "↗", "Typewriter", "Pop-in", "Letter Fade", "Bounce", "Reveal"] as const;
 const AD_STYLES         = ["Banner", "Card", "Corner Pop", "Fullscreen", "Strip"] as const;
 const BREAK_STYLES      = ["Countdown", "Wave", "Glass", "Neon", "Minimal"] as const;
 const CHAT_STYLES       = ["TV", "Bubble", "Neon", "Glass", "Compact", "Toast"] as const;
 const SUB_STYLES        = ["HUD", "Minimal", "Animated", "Card", "Goal"] as const;
 const CHAT_BURN_STYLES  = ["Bubble", "Float", "Sidebar", "Highlight", "Ticker"] as const;
+const GUEST_STYLES      = ["Classic", "Neon", "Gradient", "Minimal", "Sports"] as const;
+
+const SUPERCHAT_TIERS = [
+  { label: "$1",   min: 1,   max: 2,    color: "#1565C0" },
+  { label: "$2",   min: 2,   max: 5,    color: "#006064" },
+  { label: "$5",   min: 5,   max: 10,   color: "#00695C" },
+  { label: "$10",  min: 10,  max: 20,   color: "#F57F17" },
+  { label: "$20",  min: 20,  max: 50,   color: "#E65100" },
+  { label: "$50",  min: 50,  max: 100,  color: "#AD1457" },
+  { label: "$100", min: 100, max: Infinity, color: "#B71C1C" },
+];
+
+function superChatColor(amount: number): string {
+  return SUPERCHAT_TIERS.find((t) => amount >= t.min && amount < t.max)?.color ?? "#1565C0";
+}
 
 async function pushBroadcast(patch: Partial<BroadcastState>) {
   try {
@@ -310,7 +341,8 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
 
   // Local UI state — changes here are NOT pushed to the server until Go Live is tapped
   const [bs, setBs] = useState<BroadcastState>({
-    newsActive: false, newsText: "Welcome to the live stream! Stay tuned for more updates.", newsStyle: "Ticker",
+    newsActive: false, newsText: "Welcome to the live stream! Stay tuned for more updates.",
+    newsStyle: "Ticker", newsAnimation: "Fade",
     newsPosition: { x: 0, y: 95 },
     adActive: false, adText: "Big Sale — 50% Off Today Only!", adSub: "Use code LIVE at checkout.", adStyle: "Banner",
     adPosition: { x: 0, y: 0 },
@@ -318,7 +350,12 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
     chatStyle: "TV",
     statsActive: true, statsPosition: { x: 2, y: 2 },
     subsOverlayActive: false, subsStyle: "HUD", subsPosition: { x: 72, y: 2 }, subsGoal: 1000000,
+    subChartActive: false, subChartData: [], subChartPosition: { x: 68, y: 8 }, mobileSubChartPosition: { x: 5, y: 8 },
+    subAlertActive: false, subAlertMessage: "",
     chatBurnActive: false, chatBurnStyle: "Bubble", chatBurnPosition: { x: 2, y: 62 },
+    superChatMessages: [],
+    guestNameActive: false, guestName: "Guest Name", guestTitle: "Title / Channel", guestStyle: "Classic",
+    guestPosition: { x: 2, y: 78 }, mobileGuestPosition: { x: 2, y: 78 },
     bgGradientActive: false, bgGradient1: "#0f0c29", bgGradient2: "#302b63", bgGradientOpacity: 1.0,
     mobileStatsPosition: { x: 2, y: 2 },
     mobileSubsPosition: { x: 60, y: 2 },
@@ -425,15 +462,31 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
     pushBroadcast(patch);
   }, []);
 
-  const posKey = (base: "statsPosition" | "subsPosition" | "chatBurnPosition" | "newsPosition" | "adPosition") => {
+  const [superChatForm, setSuperChatForm] = useState({ user: "", amount: "", text: "" });
+
+  const posKey = (base: "statsPosition" | "subsPosition" | "chatBurnPosition" | "newsPosition" | "adPosition" | "guestPosition" | "subChartPosition") => {
     if (editMode === "desktop") return base;
     const capped = base.charAt(0).toUpperCase() + base.slice(1);
     return `mobile${capped}` as keyof BroadcastState;
   };
-  const getPos = (base: "statsPosition" | "subsPosition" | "chatBurnPosition" | "newsPosition" | "adPosition"): OverlayPosition =>
+  const getPos = (base: "statsPosition" | "subsPosition" | "chatBurnPosition" | "newsPosition" | "adPosition" | "guestPosition" | "subChartPosition"): OverlayPosition =>
     (bs as any)[posKey(base)] as OverlayPosition;
-  const setPos = (base: "statsPosition" | "subsPosition" | "chatBurnPosition" | "newsPosition" | "adPosition") =>
+  const setPos = (base: "statsPosition" | "subsPosition" | "chatBurnPosition" | "newsPosition" | "adPosition" | "guestPosition" | "subChartPosition") =>
     (p: OverlayPosition) => localUpdate({ [posKey(base)]: p } as any);
+
+  const fireSuperChat = useCallback(() => {
+    const amt = parseFloat(superChatForm.amount) || 0;
+    const newMsg = {
+      user: superChatForm.user || "Viewer",
+      amount: superChatForm.amount ? `$${superChatForm.amount}` : "$5",
+      text: superChatForm.text,
+      color: superChatColor(amt),
+      ts: Date.now(),
+    };
+    const next = [...(bs.superChatMessages || []), newMsg].slice(-20);
+    update({ superChatMessages: next });
+    setSuperChatForm({ user: "", amount: "", text: "" });
+  }, [bs.superChatMessages, superChatForm, update]);
 
   const activeStreams = streams.filter((s) => s.status === "streaming");
   const activeStreamCount = activeStreams.length;
@@ -446,7 +499,7 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
   const hasSubs = activeStreams.some((s) => streamStats[s.id]?.subs);
   const stageUrl = `${window.location.origin}/broadcast`;
 
-  const positionTabs: Tab[] = ["stats", "subs", "chat", "news", "ads"];
+  const positionTabs: Tab[] = ["stats", "subs", "chat", "news", "ads", "alerts"];
 
   // ── Pending badge ─────────────────────────────────────────────────────────
   const hasPendingCountdown = Object.keys(countdowns).length > 0;
@@ -719,6 +772,41 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                 <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 8, textTransform: "uppercase", letterSpacing: "0.07em" }}>Style</div>
                 <StylePills styles={NEWS_STYLES} current={bs.newsStyle} accent="#667eea" onSelect={(s) => localUpdate({ newsStyle: s })} />
               </div>
+
+              <div>
+                <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 6, textTransform: "uppercase", letterSpacing: "0.07em" }}>
+                  Entry Animation
+                </div>
+                <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+                  {NEWS_ANIMATIONS.map((anim) => {
+                    const isCharAnim = ["Typewriter", "Pop-in", "Letter Fade", "Bounce", "Reveal"].includes(anim);
+                    const isSlideAnim = ["→", "←", "↓", "↙", "↗"].includes(anim);
+                    const accent = isCharAnim ? "#a78bfa" : isSlideAnim ? "#34d399" : "#667eea";
+                    const active = bs.newsAnimation === anim;
+                    return (
+                      <button
+                        key={anim}
+                        onClick={() => localUpdate({ newsAnimation: anim })}
+                        title={isCharAnim ? "Character-level" : isSlideAnim ? "Slide" : "Overlay"}
+                        style={{
+                          padding: "3px 9px", borderRadius: 20, fontSize: 11, fontWeight: 600, cursor: "pointer",
+                          border: `1px solid ${active ? accent : "rgba(255,255,255,0.1)"}`,
+                          background: active ? `${accent}22` : "transparent",
+                          color: active ? "#fff" : "rgba(255,255,255,0.45)",
+                          transition: "all 0.18s ease", fontFamily: "inherit",
+                        }}
+                      >
+                        {anim}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div style={{ marginTop: 6, fontSize: 10, color: "rgba(255,255,255,0.25)", lineHeight: 1.5 }}>
+                  <span style={{ color: "rgba(52,211,153,0.7)" }}>Arrows</span> = whole-bar slide &nbsp;·&nbsp;
+                  <span style={{ color: "rgba(167,139,250,0.7)" }}>Text effects</span> = character-level animation
+                </div>
+              </div>
+
               <PositionSliders
                 pos={getPos("newsPosition")}
                 label={`Position — ${editMode}`}
@@ -726,7 +814,7 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                 onChange={setPos("newsPosition")}
               />
               <div style={{ padding: "8px 12px", borderRadius: 7, background: "rgba(102,126,234,0.06)", border: "1px solid rgba(102,126,234,0.15)", fontSize: 11, color: "rgba(255,255,255,0.38)", lineHeight: 1.5 }}>
-                Text and style are staged — applied when you tap <strong style={{ color: "#667eea" }}>Go Live</strong>.
+                Text, style, and animation are staged — applied when you tap <strong style={{ color: "#667eea" }}>Go Live</strong>.
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
                 <ToggleButton
@@ -738,12 +826,160 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                     newsActive: true,
                     newsText: bs.newsText,
                     newsStyle: bs.newsStyle,
+                    newsAnimation: bs.newsAnimation,
                     newsPosition: bs.newsPosition,
                     mobileNewsPosition: bs.mobileNewsPosition,
                   })}
                   onDeactivate={() => stopOverlay({ newsActive: false })}
                 />
                 <LiveBadge label={`${bs.newsStyle} ticker`} active={bs.newsActive} accent="#667eea" />
+              </div>
+            </div>
+          )}
+
+          {/* ── ALERTS ── */}
+          {activeTab === "alerts" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+
+              {/* ── GUEST NAME TAG ── */}
+              <SectionDivider label="Guest Name Tag" />
+              <div style={{ color: "rgba(255,255,255,0.5)", fontSize: 12, lineHeight: 1.5 }}>
+                Show a lower-third name tag for a guest speaker or featured viewer.
+              </div>
+              <div style={{ display: "flex", gap: 8 }}>
+                <TextInput value={bs.guestName} onChange={(v) => localUpdate({ guestName: v })} placeholder="Guest name…" />
+                <TextInput value={bs.guestTitle} onChange={(v) => localUpdate({ guestTitle: v })} placeholder="Title / channel…" />
+              </div>
+              <div>
+                <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 8, textTransform: "uppercase", letterSpacing: "0.07em" }}>Tag Style</div>
+                <StylePills styles={GUEST_STYLES} current={bs.guestStyle} accent="#f97316" onSelect={(s) => localUpdate({ guestStyle: s })} />
+              </div>
+              <PositionSliders
+                pos={getPos("guestPosition")}
+                label={`Position — ${editMode}`}
+                accent="#f97316"
+                onChange={setPos("guestPosition")}
+              />
+              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                <ToggleButton
+                  active={bs.guestNameActive}
+                  accent="#f97316"
+                  countdownSecs={countdowns["guest"]}
+                  onCancel={() => cancelGoLive("guest")}
+                  onActivate={() => goLive("guest", {
+                    guestNameActive: true,
+                    guestName: bs.guestName,
+                    guestTitle: bs.guestTitle,
+                    guestStyle: bs.guestStyle,
+                    guestPosition: bs.guestPosition,
+                    mobileGuestPosition: bs.mobileGuestPosition,
+                  })}
+                  onDeactivate={() => stopOverlay({ guestNameActive: false })}
+                />
+                <LiveBadge label={`${bs.guestStyle} name tag`} active={bs.guestNameActive} accent="#f97316" />
+              </div>
+
+              {/* ── SUB MILESTONE ALERT ── */}
+              <SectionDivider label="Subscriber Alert" />
+              <div style={{ color: "rgba(255,255,255,0.5)", fontSize: 12, lineHeight: 1.5 }}>
+                Flash a 5-second alert banner on the stream for subscriber milestones.
+              </div>
+              <TextInput
+                value={bs.subAlertMessage}
+                onChange={(v) => localUpdate({ subAlertMessage: v })}
+                placeholder="🎉 Just hit 100K subscribers!"
+              />
+              <button
+                onClick={() => update({ subAlertActive: true, subAlertMessage: bs.subAlertMessage })}
+                disabled={!bs.subAlertMessage.trim()}
+                style={{
+                  alignSelf: "flex-start", padding: "6px 16px", borderRadius: 8, fontSize: 11, fontWeight: 700, cursor: "pointer",
+                  border: "1px solid #f97316", background: "rgba(249,115,22,0.15)", color: "#fed7aa",
+                  opacity: bs.subAlertMessage.trim() ? 1 : 0.4, transition: "all 0.18s ease",
+                }}
+              >
+                🔔 Fire Alert Now
+              </button>
+
+              {/* ── SUB CHART SPARKLINE ── */}
+              <SectionDivider label="Subscriber Sparkline Chart" />
+              <div style={{ color: "rgba(255,255,255,0.5)", fontSize: 12, lineHeight: 1.5 }}>
+                Show a live sparkline of subscriber count history. Data samples automatically when YouTube stats are available.
+              </div>
+              <PositionSliders
+                pos={getPos("subChartPosition")}
+                label={`Position — ${editMode}`}
+                accent="#f97316"
+                onChange={setPos("subChartPosition")}
+              />
+              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                <ToggleButton
+                  active={bs.subChartActive}
+                  accent="#f97316"
+                  countdownSecs={countdowns["subChart"]}
+                  onCancel={() => cancelGoLive("subChart")}
+                  onActivate={() => goLive("subChart", {
+                    subChartActive: true,
+                    subChartPosition: bs.subChartPosition,
+                    mobileSubChartPosition: bs.mobileSubChartPosition,
+                  })}
+                  onDeactivate={() => stopOverlay({ subChartActive: false })}
+                />
+                <LiveBadge label="Subscriber sparkline" active={bs.subChartActive} accent="#f97316" />
+              </div>
+
+              {/* ── SUPER CHAT ── */}
+              <SectionDivider label="Super Chat" />
+              <div style={{ color: "rgba(255,255,255,0.5)", fontSize: 12, lineHeight: 1.5 }}>
+                Manually fire a Super Chat notification or let them appear automatically from YouTube chat. Notifications display for 9 seconds.
+              </div>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <TextInput value={superChatForm.user} onChange={(v) => setSuperChatForm((p) => ({ ...p, user: v }))} placeholder="Username…" />
+                <TextInput value={superChatForm.amount} onChange={(v) => setSuperChatForm((p) => ({ ...p, amount: v }))} placeholder="Amount (e.g. 20)…" />
+              </div>
+              <TextInput value={superChatForm.text} onChange={(v) => setSuperChatForm((p) => ({ ...p, text: v }))} placeholder="Message (optional)…" />
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                {superChatForm.amount && (
+                  <div style={{
+                    width: 14, height: 14, borderRadius: "50%", flexShrink: 0,
+                    background: superChatColor(parseFloat(superChatForm.amount) || 0),
+                    border: "1px solid rgba(255,255,255,0.2)",
+                  }} />
+                )}
+                <button
+                  onClick={fireSuperChat}
+                  disabled={!superChatForm.user.trim()}
+                  style={{
+                    padding: "6px 16px", borderRadius: 8, fontSize: 11, fontWeight: 700, cursor: "pointer",
+                    border: "1px solid #f97316", background: "rgba(249,115,22,0.15)", color: "#fed7aa",
+                    opacity: superChatForm.user.trim() ? 1 : 0.4, transition: "all 0.18s ease",
+                  }}
+                >
+                  💬 Fire Super Chat
+                </button>
+                {bs.superChatMessages.length > 0 && (
+                  <button
+                    onClick={() => update({ superChatMessages: [] })}
+                    style={{
+                      padding: "4px 10px", borderRadius: 8, fontSize: 11, cursor: "pointer",
+                      border: "1px solid rgba(255,255,255,0.12)", background: "transparent", color: "rgba(255,255,255,0.4)",
+                    }}
+                  >
+                    Clear all
+                  </button>
+                )}
+              </div>
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                {SUPERCHAT_TIERS.map((t) => (
+                  <div key={t.label} style={{
+                    display: "flex", alignItems: "center", gap: 4,
+                    padding: "2px 8px", borderRadius: 20, fontSize: 10,
+                    background: `${t.color}22`, border: `1px solid ${t.color}66`, color: "#fff", fontWeight: 600,
+                  }}>
+                    <div style={{ width: 6, height: 6, borderRadius: "50%", background: t.color }} />
+                    {t.label}
+                  </div>
+                ))}
               </div>
             </div>
           )}

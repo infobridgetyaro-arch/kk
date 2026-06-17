@@ -23,6 +23,10 @@ interface ChatMessage {
 const statsCache = new Map<string, ChannelStats>();
 const chatPageTokens = new Map<string, string | null>();
 
+// Rolling sub chart data: up to 60 samples (1 per minute poll)
+const subChartData: number[] = [];
+const MAX_CHART_SAMPLES = 60;
+
 // Chat result cache — prevents rapid API calls from hanging when the control
 // room chat panel and the polling interval overlap.
 interface ChatCache { messages: ChatMessage[]; fetchedAt: number }
@@ -191,7 +195,19 @@ export function startLiveCountPolling() {
               hasChat: !!stats.liveChatId,
             });
           }
-          updateStreamOverlays({ subs: stats.subs, viewers: stats.viewers });
+          // Sample raw subscriber count for the sparkline chart
+          if (stats.subs) {
+            const rawStr = stats.subs;
+            let rawNum = parseFloat(rawStr);
+            if (rawStr.endsWith("M")) rawNum *= 1_000_000;
+            else if (rawStr.endsWith("K")) rawNum *= 1_000;
+            if (!isNaN(rawNum)) {
+              subChartData.push(rawNum);
+              if (subChartData.length > MAX_CHART_SAMPLES)
+                subChartData.splice(0, subChartData.length - MAX_CHART_SAMPLES);
+            }
+          }
+          updateStreamOverlays({ subs: stats.subs, viewers: stats.viewers, subChartData: [...subChartData] });
         } catch (e) {
           logger.warn({ channelId: stream.youtubeChannelId, err: e }, "Stats poll error");
         }

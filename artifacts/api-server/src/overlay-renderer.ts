@@ -13,37 +13,78 @@ export interface ChatBurnMessage {
   ts: number;
 }
 
+export interface SuperChatMessage {
+  user: string;
+  amount: string;
+  text: string;
+  color: string; // hex tier color
+  ts: number;    // Date.now() when received
+}
+
 export interface OverlayState {
+  // ── News ticker ──────────────────────────────────────────────────────────
   newsActive: boolean;
   newsText: string;
-  newsStyle: string;
+  newsStyle: string;     // "Ticker" | "Breaking" | "Lower Third" | "Spotlight" | "Crawl" | "Pop-up" | "Scroll Banner"
+  newsAnimation: string; // "None" | "Fade" | "→" | "←" | "↓" | "↙" | "↗" | "Typewriter" | "Pop-in" | "Letter Fade" | "Bounce" | "Reveal"
   newsPosition: OverlayPosition;
+
+  // ── Ads ──────────────────────────────────────────────────────────────────
   adActive: boolean;
   adText: string;
   adSub: string;
   adStyle: string;
   adPosition: OverlayPosition;
+
+  // ── Break screen ─────────────────────────────────────────────────────────
   breakActive: boolean;
   breakText: string;
   breakStyle: string;
+
+  // ── Live stats bar ───────────────────────────────────────────────────────
   statsActive: boolean;
   statsPosition: OverlayPosition;
   subs: string | null;
   viewers: string | null;
+
+  // ── Subscriber count overlay ─────────────────────────────────────────────
   subsOverlayActive: boolean;
   subsStyle: string;
   subsPosition: OverlayPosition;
   subsGoal: number;
+
+  // ── Subscriber sparkline chart ───────────────────────────────────────────
+  subChartActive: boolean;
+  subChartData: number[];          // raw subscriber counts (last N samples)
+  subChartPosition: OverlayPosition;
+  mobileSubChartPosition: OverlayPosition;
+
+  // ── Subscriber milestone alert ───────────────────────────────────────────
+  subAlertActive: boolean;
+  subAlertMessage: string;
+
+  // ── Chat burn-in ─────────────────────────────────────────────────────────
   chatBurnActive: boolean;
   chatBurnStyle: string;
   chatBurnPosition: OverlayPosition;
   chatBurnMessages: ChatBurnMessage[];
 
-  // ── Background gradient (rendered by the background pipe, BEHIND the video) ──
+  // ── Super Chat notifications ──────────────────────────────────────────────
+  superChatMessages: SuperChatMessage[];
+
+  // ── Guest name tag ────────────────────────────────────────────────────────
+  guestNameActive: boolean;
+  guestName: string;
+  guestTitle: string;
+  guestStyle: string;   // "Classic" | "Neon" | "Gradient" | "Minimal" | "Sports"
+  guestPosition: OverlayPosition;
+  mobileGuestPosition: OverlayPosition;
+
+  // ── Background gradient (bg pipe — behind video) ──────────────────────────
   bgGradientActive: boolean;
   bgGradient1: string;
   bgGradient2: string;
-  bgGradientOpacity: number; // 0–1
+  bgGradientOpacity: number;
 
   // ── Mobile (portrait) position overrides ─────────────────────────────────
   mobileStatsPosition: OverlayPosition;
@@ -58,6 +99,7 @@ export function defaultOverlayState(): OverlayState {
     newsActive: false,
     newsText: "Welcome to the live stream! Stay tuned for more updates.",
     newsStyle: "Ticker",
+    newsAnimation: "Fade",
     newsPosition: { x: 0, y: 95 },
     adActive: false,
     adText: "Big Sale — 50% Off Today Only!",
@@ -75,10 +117,23 @@ export function defaultOverlayState(): OverlayState {
     subsStyle: "HUD",
     subsPosition: { x: 72, y: 2 },
     subsGoal: 1000000,
+    subChartActive: false,
+    subChartData: [],
+    subChartPosition: { x: 68, y: 8 },
+    mobileSubChartPosition: { x: 5, y: 8 },
+    subAlertActive: false,
+    subAlertMessage: "",
     chatBurnActive: false,
     chatBurnStyle: "Bubble",
     chatBurnPosition: { x: 2, y: 62 },
     chatBurnMessages: [],
+    superChatMessages: [],
+    guestNameActive: false,
+    guestName: "Guest Name",
+    guestTitle: "Title / Channel",
+    guestStyle: "Classic",
+    guestPosition: { x: 2, y: 78 },
+    mobileGuestPosition: { x: 2, y: 78 },
     bgGradientActive: false,
     bgGradient1: "#0f0c29",
     bgGradient2: "#302b63",
@@ -93,12 +148,17 @@ export function defaultOverlayState(): OverlayState {
 
 /**
  * renderMode:
- *   'bg'  — background pipe: only renders the gradient fill (behind the video).
- *            Outputs a transparent PNG when gradient is off.
- *   'ui'  — UI pipe: renders all overlays (chat, news, stats, subs, break screen)
- *            on a transparent background. Break screen fully covers the video.
+ *   'bg'  — background pipe: only renders the gradient fill (behind video).
+ *   'ui'  — UI pipe: all overlays on transparent background.
  */
 export type RendererMode = "bg" | "ui";
+
+/** Duration (seconds) for the news text entry animation */
+const ANIM_DUR = 0.75;
+/** How long a super chat notification is displayed (seconds) */
+const SUPERCHAT_TTL = 9;
+/** How long the sub alert displays (seconds after activation) */
+const SUBALERT_TTL = 5;
 
 export class OverlayRenderer {
   private canvas: ReturnType<typeof createCanvas>;
@@ -115,21 +175,36 @@ export class OverlayRenderer {
 
   private readonly FADE_SPEED = 0.18;
 
-  // Alphas used by the UI renderer
+  // Per-element fade alphas
   private alphas = {
-    news:     0,
-    ad:       0,
-    break:    0,
-    stats:    0,
-    subs:     0,
-    chatBurn: 0,
-    // bg renderer uses this separately
-    bgGrad:   0,
+    news:      0,
+    ad:        0,
+    break:     0,
+    stats:     0,
+    subs:      0,
+    chatBurn:  0,
+    guestName: 0,
+    superChat: 0,
+    subAlert:  0,
+    subChart:  0,
+    bgGrad:    0,
   };
 
   private _panelAlpha = 1;
 
-  constructor(w: number, h: number, state: OverlayState, isVertical = false, renderMode: RendererMode = "ui") {
+  // News animation tracking
+  private newsAnimStartT = -100; // default → animProg = 1 (no animation on boot)
+  private _newsAnimProg = 1;
+
+  // Sub alert tracking (elapsed time since alert became active)
+  private subAlertStartT = -100;
+
+  constructor(
+    w: number, h: number,
+    state: OverlayState,
+    isVertical = false,
+    renderMode: RendererMode = "ui",
+  ) {
     this.W = w;
     this.H = h;
     this.state = { ...state };
@@ -141,6 +216,18 @@ export class OverlayRenderer {
   }
 
   updateState(patch: Partial<OverlayState>) {
+    // Restart news animation when text or active state changes
+    if (
+      (patch.newsText !== undefined && patch.newsText !== this.state.newsText) ||
+      (patch.newsActive === true && !this.state.newsActive) ||
+      (patch.newsAnimation !== undefined && patch.newsAnimation !== this.state.newsAnimation)
+    ) {
+      this.newsAnimStartT = this.elapsed();
+    }
+    // Restart sub alert timer when newly activated
+    if (patch.subAlertActive === true && !this.state.subAlertActive) {
+      this.subAlertStartT = this.elapsed();
+    }
     Object.assign(this.state, patch);
   }
 
@@ -164,7 +251,7 @@ export class OverlayRenderer {
           return;
         }
       } catch {
-        // keep streaming even on render errors
+        // keep going on render errors
       }
       this.timer = setTimeout(tick, ms);
     };
@@ -186,7 +273,6 @@ export class OverlayRenderer {
     return Math.round((pct / 100) * dim);
   }
 
-  /** Pick the correct position for this renderer's orientation. */
   private pos(desktopPos: OverlayPosition, mobilePos: OverlayPosition): OverlayPosition {
     return this.isVertical ? mobilePos : desktopPos;
   }
@@ -208,11 +294,127 @@ export class OverlayRenderer {
     this._panelAlpha = 1;
   }
 
+  // ── Easing helpers ─────────────────────────────────────────────────────────
+
+  private easeInOut(t: number): number {
+    return t < 0.5 ? 2 * t * t : -1 + (4 - 2 * t) * t;
+  }
+
+  private easeElastic(t: number): number {
+    if (t === 0) return 0;
+    if (t === 1) return 1;
+    return Math.pow(2, -10 * t) * Math.sin((t * 10 - 0.75) * (2 * Math.PI) / 3) + 1;
+  }
+
+  private easeBounce(t: number): number {
+    if (t < 1 / 2.75) return 7.5625 * t * t;
+    if (t < 2 / 2.75) { t -= 1.5 / 2.75; return 7.5625 * t * t + 0.75; }
+    if (t < 2.5 / 2.75) { t -= 2.25 / 2.75; return 7.5625 * t * t + 0.9375; }
+    t -= 2.625 / 2.75;
+    return 7.5625 * t * t + 0.984375;
+  }
+
+  // ── Animated text helper ──────────────────────────────────────────────────
+
+  /**
+   * Draws text with a character-level entry animation.
+   * For whole-overlay animations (Fade, Slide etc.) the caller handles the ctx transform.
+   * This method handles: Typewriter, Pop-in, Letter Fade, Bounce, Reveal.
+   * For other animations or progress >= 1, draws normally.
+   */
+  private drawAnimText(
+    text: string, x: number, y: number,
+    font: string, color: string,
+    anim: string, progress: number,
+  ) {
+    const { ctx } = this;
+    const CHAR_ANIMS = ["Typewriter", "Pop-in", "Letter Fade", "Bounce", "Reveal"];
+
+    if (!CHAR_ANIMS.includes(anim) || progress >= 1) {
+      ctx.font = font;
+      ctx.fillStyle = color;
+      ctx.fillText(text, x, y);
+      return;
+    }
+
+    ctx.font = font;
+
+    if (anim === "Typewriter") {
+      const vis = Math.floor(this.easeInOut(progress) * text.length);
+      ctx.fillStyle = color;
+      ctx.fillText(text.slice(0, vis), x, y);
+      // blinking cursor
+      const cursorX = x + ctx.measureText(text.slice(0, vis)).width + 2;
+      const blink = (Math.floor(Date.now() / 400) % 2 === 0) ? 0.9 : 0;
+      const fs = parseFloat(font) || 14;
+      ctx.save();
+      ctx.globalAlpha = blink * this._panelAlpha;
+      ctx.fillStyle = color;
+      ctx.fillRect(cursorX, y - fs * 0.8, 2, fs);
+      ctx.restore();
+      return;
+    }
+
+    if (anim === "Reveal") {
+      const totalW = ctx.measureText(text).width;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(x, y - 200, totalW * this.easeInOut(progress) + 1, 400);
+      ctx.clip();
+      ctx.fillStyle = color;
+      ctx.fillText(text, x, y);
+      ctx.restore();
+      return;
+    }
+
+    // Pop-in, Letter Fade, Bounce — char-by-char with stagger
+    const chars = text.split("");
+    let cx = x;
+
+    chars.forEach((ch, i) => {
+      ctx.font = font;
+      const cw = ctx.measureText(ch).width;
+      const t_char = Math.max(0, Math.min(1, (progress * chars.length - i)));
+
+      ctx.save();
+      switch (anim) {
+        case "Pop-in": {
+          const scale = this.easeElastic(t_char);
+          ctx.translate(cx + cw / 2, y);
+          ctx.scale(scale, scale);
+          ctx.globalAlpha = t_char > 0.05 ? this._panelAlpha : 0;
+          ctx.fillStyle = color;
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(ch, 0, 0);
+          break;
+        }
+        case "Letter Fade": {
+          ctx.globalAlpha = this.easeInOut(t_char) * this._panelAlpha;
+          ctx.fillStyle = color;
+          ctx.fillText(ch, cx, y);
+          break;
+        }
+        case "Bounce": {
+          const yOff = (1 - this.easeBounce(Math.min(1, t_char))) * (-32);
+          ctx.globalAlpha = t_char > 0.05 ? this._panelAlpha : 0;
+          ctx.fillStyle = color;
+          ctx.fillText(ch, cx, y + yOff);
+          break;
+        }
+      }
+      ctx.restore();
+      cx += cw;
+    });
+  }
+
+  // ── Main render frame ──────────────────────────────────────────────────────
+
   private renderFrame(): Buffer {
     const { ctx, W, H } = this;
     ctx.clearRect(0, 0, W, H);
 
-    // ── BACKGROUND PIPE ────────────────────────────────────────────────────
+    // ── BACKGROUND PIPE ──
     if (this.renderMode === "bg") {
       const target = this.state.bgGradientActive ? (this.state.bgGradientOpacity ?? 1) : 0;
       this.alphas.bgGrad = this.stepAlpha(this.alphas.bgGrad, target);
@@ -220,29 +422,51 @@ export class OverlayRenderer {
       return this.canvas.toBuffer("image/png");
     }
 
-    // ── UI PIPE ────────────────────────────────────────────────────────────
+    // ── UI PIPE ──
     const t = this.elapsed();
     const wantBreak = this.state.breakActive ? 1 : 0;
     const nonBreak = 1 - this.alphas.break;
 
-    this.alphas.news     = this.stepAlpha(this.alphas.news,     this.state.newsActive      && !this.state.breakActive ? 1 : 0);
-    this.alphas.ad       = this.stepAlpha(this.alphas.ad,       this.state.adActive        && !this.state.breakActive ? 1 : 0);
-    this.alphas.subs     = this.stepAlpha(this.alphas.subs,     this.state.subsOverlayActive && !!this.state.subs && !this.state.breakActive ? 1 : 0);
-    this.alphas.chatBurn = this.stepAlpha(this.alphas.chatBurn, this.state.chatBurnActive   && this.state.chatBurnMessages.length > 0 && !this.state.breakActive ? 1 : 0);
-    this.alphas.stats    = this.stepAlpha(this.alphas.stats,    !!(this.state.subs || this.state.viewers) && !this.state.breakActive ? 1 : 0);
-    this.alphas.break    = this.stepAlpha(this.alphas.break,    wantBreak);
+    // Determine if sub alert should fade out after TTL
+    const subAlertAge = t - this.subAlertStartT;
+    const subAlertWant = this.state.subAlertActive && subAlertAge < SUBALERT_TTL ? 1 : 0;
+    // Auto-clear if TTL passed
+    if (this.state.subAlertActive && subAlertAge >= SUBALERT_TTL + 0.5) {
+      this.state.subAlertActive = false;
+    }
 
-    this.withPanelAlpha(this.alphas.ad       * nonBreak, () => this.drawAd());
-    this.withPanelAlpha(this.alphas.news     * nonBreak, () => this.drawNews(t));
-    this.withPanelAlpha(this.alphas.subs     * nonBreak, () => this.drawSubsOverlay(t));
-    this.withPanelAlpha(this.alphas.chatBurn * nonBreak, () => this.drawChatBurn(t));
-    this.withPanelAlpha(this.alphas.stats    * nonBreak, () => this.drawStats());
-    this.withPanelAlpha(this.alphas.break,               () => this.drawBreak(t));
+    // Active super chat: most recent within TTL
+    const now = Date.now();
+    const activeSuperChat = [...this.state.superChatMessages]
+      .filter((m) => (now - m.ts) / 1000 < SUPERCHAT_TTL)
+      .sort((a, b) => b.ts - a.ts)[0] ?? null;
+
+    this.alphas.news      = this.stepAlpha(this.alphas.news,      this.state.newsActive && !this.state.breakActive ? 1 : 0);
+    this.alphas.ad        = this.stepAlpha(this.alphas.ad,        this.state.adActive && !this.state.breakActive ? 1 : 0);
+    this.alphas.subs      = this.stepAlpha(this.alphas.subs,      this.state.subsOverlayActive && !!this.state.subs && !this.state.breakActive ? 1 : 0);
+    this.alphas.chatBurn  = this.stepAlpha(this.alphas.chatBurn,  this.state.chatBurnActive && this.state.chatBurnMessages.length > 0 && !this.state.breakActive ? 1 : 0);
+    this.alphas.stats     = this.stepAlpha(this.alphas.stats,     !!(this.state.subs || this.state.viewers) && this.state.statsActive && !this.state.breakActive ? 1 : 0);
+    this.alphas.guestName = this.stepAlpha(this.alphas.guestName, this.state.guestNameActive && !this.state.breakActive ? 1 : 0);
+    this.alphas.superChat = this.stepAlpha(this.alphas.superChat, activeSuperChat ? 1 : 0);
+    this.alphas.subAlert  = this.stepAlpha(this.alphas.subAlert,  subAlertWant);
+    this.alphas.subChart  = this.stepAlpha(this.alphas.subChart,  this.state.subChartActive && this.state.subChartData.length >= 2 && !!this.state.subs && !this.state.breakActive ? 1 : 0);
+    this.alphas.break     = this.stepAlpha(this.alphas.break,     wantBreak);
+
+    this.withPanelAlpha(this.alphas.ad        * nonBreak, () => this.drawAd());
+    this.withPanelAlpha(this.alphas.news      * nonBreak, () => this.drawNews(t));
+    this.withPanelAlpha(this.alphas.subs      * nonBreak, () => this.drawSubsOverlay(t));
+    this.withPanelAlpha(this.alphas.chatBurn  * nonBreak, () => this.drawChatBurn(t));
+    this.withPanelAlpha(this.alphas.stats     * nonBreak, () => this.drawStats());
+    this.withPanelAlpha(this.alphas.subChart  * nonBreak, () => this.drawSubChart());
+    this.withPanelAlpha(this.alphas.guestName * nonBreak, () => this.drawGuestNameTag());
+    this.withPanelAlpha(this.alphas.superChat,            () => this.drawSuperChatNotification(activeSuperChat!, t));
+    this.withPanelAlpha(this.alphas.subAlert,             () => this.drawSubAlert(t));
+    this.withPanelAlpha(this.alphas.break,                () => this.drawBreak(t));
 
     return this.canvas.toBuffer("image/png");
   }
 
-  // ── BACKGROUND GRADIENT ────────────────────────────────────────────────────
+  // ── BACKGROUND GRADIENT ─────────────────────────────────────────────────────
 
   private drawBackground() {
     const { ctx, W, H, state } = this;
@@ -263,7 +487,6 @@ export class OverlayRenderer {
     const x = this.px(effPos.x, W) || 14;
     const y = this.px(effPos.y, H) || 14;
     const bh = Math.max(22, Math.round(H * 0.038));
-    // Use wider badge on mobile so "LIVE" text fits
     const liveWFrac = this.isVertical ? 0.13 : 0.085;
     const statWFrac = this.isVertical ? 0.16 : 0.115;
     let cx = x;
@@ -306,12 +529,12 @@ export class OverlayRenderer {
 
   private drawSubsOverlay(t: number) {
     switch (this.state.subsStyle) {
-      case "Minimal":   return this.drawMinimalCounter();
-      case "Animated":  return this.drawAnimatedCounter(t);
-      case "Card":      return this.drawCardBadge();
-      case "Goal":      return this.drawGoalBar();
+      case "Minimal":  return this.drawMinimalCounter();
+      case "Animated": return this.drawAnimatedCounter(t);
+      case "Card":     return this.drawCardBadge();
+      case "Goal":     return this.drawGoalBar();
       case "HUD":
-      default:          return this.drawHUDCounter();
+      default:         return this.drawHUDCounter();
     }
   }
 
@@ -464,12 +687,313 @@ export class OverlayRenderer {
     return String(n);
   }
 
+  // ── SUB CHART (sparkline) ──────────────────────────────────────────────────
+
+  private drawSubChart() {
+    const { ctx, W, H, state } = this;
+    const data = state.subChartData;
+    if (data.length < 2) return;
+
+    const effPos = this.pos(state.subChartPosition, state.mobileSubChartPosition);
+    const bx = this.px(effPos.x, W);
+    const by = this.px(effPos.y, H);
+    const bw = Math.round(W * (this.isVertical ? 0.38 : 0.22));
+    const bh = Math.round(H * (this.isVertical ? 0.12 : 0.1));
+
+    // Background
+    const bg = ctx.createLinearGradient(bx, by, bx + bw, by + bh);
+    bg.addColorStop(0, "rgba(15,12,41,0.9)");
+    bg.addColorStop(1, "rgba(48,43,99,0.85)");
+    ctx.fillStyle = bg;
+    ctx.fillRect(bx, by, bw, bh);
+    ctx.strokeStyle = "rgba(167,139,250,0.25)";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(bx, by, bw, bh);
+
+    // Label row
+    const labelH = Math.round(bh * 0.28);
+    const labelFs = Math.round(labelH * 0.55);
+    ctx.fillStyle = "rgba(255,255,255,0.4)";
+    ctx.font = `${labelFs}px sans-serif`;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText("SUBSCRIBERS", bx + 6, by + labelH / 2);
+    ctx.fillStyle = "#a78bfa";
+    ctx.font = `bold ${Math.round(labelFs * 1.1)}px sans-serif`;
+    ctx.textAlign = "right";
+    ctx.fillText(state.subs!, bx + bw - 6, by + labelH / 2);
+
+    // Sparkline
+    const chartY = by + labelH + 2;
+    const chartH = bh - labelH - 6;
+    const chartW = bw - 8;
+    const min = Math.min(...data);
+    const max = Math.max(...data);
+    const range = max - min || 1;
+
+    const ptX = (i: number) => bx + 4 + (i / (data.length - 1)) * chartW;
+    const ptY = (v: number) => chartY + chartH - ((v - min) / range) * chartH * 0.85;
+
+    // Gradient fill under line
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(ptX(0), chartY + chartH);
+    data.forEach((v, i) => ctx.lineTo(ptX(i), ptY(v)));
+    ctx.lineTo(ptX(data.length - 1), chartY + chartH);
+    ctx.closePath();
+    const fillG = ctx.createLinearGradient(0, chartY, 0, chartY + chartH);
+    fillG.addColorStop(0, "rgba(167,139,250,0.35)");
+    fillG.addColorStop(1, "rgba(167,139,250,0.0)");
+    ctx.fillStyle = fillG;
+    ctx.fill();
+
+    // Line
+    ctx.beginPath();
+    data.forEach((v, i) => i === 0 ? ctx.moveTo(ptX(i), ptY(v)) : ctx.lineTo(ptX(i), ptY(v)));
+    ctx.strokeStyle = "#a78bfa";
+    ctx.lineWidth = Math.max(1.5, Math.round(bh * 0.025));
+    ctx.lineJoin = "round";
+    ctx.stroke();
+
+    // End dot
+    const lastX = ptX(data.length - 1);
+    const lastY = ptY(data[data.length - 1]);
+    ctx.beginPath();
+    ctx.arc(lastX, lastY, Math.round(bh * 0.06), 0, Math.PI * 2);
+    ctx.fillStyle = "#fff";
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // ── SUB ALERT ──────────────────────────────────────────────────────────────
+
+  private drawSubAlert(t: number) {
+    const { ctx, W, H, state } = this;
+    if (!state.subAlertMessage) return;
+
+    const age = t - this.subAlertStartT;
+    const fadeIn  = Math.min(1, age / 0.4);
+    const fadeOut = age > SUBALERT_TTL - 0.6 ? Math.max(0, 1 - (age - (SUBALERT_TTL - 0.6)) / 0.5) : 1;
+    const alpha   = fadeIn * fadeOut;
+    const scale   = 0.85 + 0.15 * this.easeElastic(Math.min(1, age / 0.4));
+
+    const bw = Math.round(W * (this.isVertical ? 0.88 : 0.55));
+    const bh = Math.round(H * 0.1);
+    const bx = (W - bw) / 2;
+    const by = Math.round(H * 0.38);
+
+    ctx.save();
+    ctx.globalAlpha = alpha * this._panelAlpha;
+    ctx.translate(bx + bw / 2, by + bh / 2);
+    ctx.scale(scale, scale);
+    ctx.translate(-(bw / 2), -(bh / 2));
+
+    // Box
+    const g = ctx.createLinearGradient(0, 0, bw, bh);
+    g.addColorStop(0, "rgba(255,177,0,0.95)");
+    g.addColorStop(1, "rgba(255,100,0,0.9)");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, bw, bh);
+
+    // Bell emoji-replacement: yellow circle
+    const bellSz = Math.round(bh * 0.55);
+    const bellX = Math.round(bh * 0.3);
+    ctx.fillStyle = "rgba(255,255,255,0.25)";
+    ctx.beginPath();
+    ctx.arc(bellX, bh / 2, bellSz / 2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#fff";
+    ctx.font = `bold ${Math.round(bellSz * 0.6)}px sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("🔔", bellX, bh / 2);
+
+    // Message
+    ctx.fillStyle = "#fff";
+    ctx.font = `bold ${Math.round(bh * 0.33)}px sans-serif`;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    const msgX = bh * 0.7;
+    let msg = state.subAlertMessage;
+    while (msg.length > 4 && ctx.measureText(msg).width > bw - msgX - 12)
+      msg = msg.slice(0, -4) + "…";
+    ctx.fillText(msg, msgX, bh / 2);
+    ctx.restore();
+  }
+
+  // ── SUPER CHAT NOTIFICATION ────────────────────────────────────────────────
+
+  private drawSuperChatNotification(sc: SuperChatMessage, t: number) {
+    if (!sc) return;
+    const { ctx, W, H } = this;
+    const ageMs = Date.now() - sc.ts;
+    const ageSec = ageMs / 1000;
+
+    const fadeIn  = Math.min(1, ageSec / 0.4);
+    const fadeOut = ageSec > SUPERCHAT_TTL - 0.8 ? Math.max(0, 1 - (ageSec - (SUPERCHAT_TTL - 0.8)) / 0.7) : 1;
+    const alpha   = fadeIn * fadeOut;
+    const scale   = 0.85 + 0.15 * this.easeElastic(Math.min(1, ageSec / 0.35));
+
+    const bw = Math.round(W * (this.isVertical ? 0.88 : 0.5));
+    const bh = Math.round(H * (this.isVertical ? 0.16 : 0.14));
+    const bx = (W - bw) / 2;
+    const by = Math.round(H * 0.5);
+
+    ctx.save();
+    ctx.globalAlpha = alpha * this._panelAlpha;
+    ctx.translate(bx + bw / 2, by + bh / 2);
+    ctx.scale(scale, scale);
+    ctx.translate(-(bw / 2), -(bh / 2));
+
+    // Header band (tier color)
+    ctx.fillStyle = sc.color || "#1565C0";
+    ctx.fillRect(0, 0, bw, Math.round(bh * 0.38));
+
+    // Body (darker tint)
+    ctx.fillStyle = "rgba(10,10,25,0.94)";
+    ctx.fillRect(0, Math.round(bh * 0.38), bw, bh - Math.round(bh * 0.38));
+
+    // Left accent stripe
+    ctx.fillStyle = sc.color || "#1565C0";
+    ctx.fillRect(0, 0, 4, bh);
+
+    // Amount badge
+    const fs1 = Math.round(bh * 0.22);
+    ctx.fillStyle = "#fff";
+    ctx.font = `bold ${fs1}px sans-serif`;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(sc.amount, 12, bh * 0.19);
+
+    // "Super Chat" label
+    ctx.fillStyle = "rgba(255,255,255,0.65)";
+    ctx.font = `${Math.round(fs1 * 0.75)}px sans-serif`;
+    ctx.textAlign = "right";
+    ctx.fillText("Super Chat", bw - 10, bh * 0.19);
+
+    // User name
+    const fs2 = Math.round(bh * 0.22);
+    ctx.fillStyle = sc.color || "#81b0ff";
+    ctx.font = `bold ${fs2}px sans-serif`;
+    ctx.textAlign = "left";
+    ctx.fillText(sc.user, 12, bh * 0.56);
+
+    // Message
+    ctx.fillStyle = "rgba(255,255,255,0.88)";
+    ctx.font = `${Math.round(fs2 * 0.85)}px sans-serif`;
+    let msg = sc.text || "";
+    while (msg.length > 4 && ctx.measureText(msg).width > bw - 22) msg = msg.slice(0, -4) + "…";
+    ctx.fillText(msg, 12, bh * 0.8);
+
+    ctx.restore();
+  }
+
+  // ── GUEST NAME TAG ─────────────────────────────────────────────────────────
+
+  private drawGuestNameTag() {
+    const { ctx, W, H, state } = this;
+    const effPos = this.pos(state.guestPosition, state.mobileGuestPosition);
+    const bx = this.px(effPos.x, W);
+    const by = this.px(effPos.y, H);
+    const bw = Math.round(W * (this.isVertical ? 0.82 : 0.42));
+    const bh = Math.round(H * 0.1);
+    const nameFs = Math.round(bh * 0.38);
+    const titleFs = Math.round(bh * 0.24);
+
+    switch (state.guestStyle) {
+      case "Neon": {
+        ctx.fillStyle = "rgba(4,4,20,0.9)";
+        ctx.fillRect(bx, by, bw, bh);
+        ctx.strokeStyle = "#00fff0";
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(bx, by, bw, bh);
+        ctx.shadowColor = "#00fff0";
+        ctx.shadowBlur = 10;
+        ctx.fillStyle = "#00fff0";
+        ctx.font = `bold ${nameFs}px sans-serif`;
+        ctx.textAlign = "left";
+        ctx.textBaseline = "top";
+        ctx.fillText(state.guestName, bx + 14, by + bh * 0.12);
+        ctx.shadowBlur = 0;
+        ctx.fillStyle = "rgba(0,255,240,0.55)";
+        ctx.font = `${titleFs}px sans-serif`;
+        ctx.fillText(state.guestTitle, bx + 14, by + bh * 0.58);
+        break;
+      }
+      case "Gradient": {
+        const g = ctx.createLinearGradient(bx, by, bx + bw, by);
+        g.addColorStop(0, "rgba(102,126,234,0.93)");
+        g.addColorStop(1, "rgba(118,75,162,0.88)");
+        ctx.fillStyle = g;
+        ctx.fillRect(bx, by, bw, bh);
+        ctx.fillStyle = "#fff";
+        ctx.font = `bold ${nameFs}px sans-serif`;
+        ctx.textAlign = "left";
+        ctx.textBaseline = "top";
+        ctx.fillText(state.guestName, bx + 14, by + bh * 0.1);
+        ctx.fillStyle = "rgba(255,255,255,0.7)";
+        ctx.font = `${titleFs}px sans-serif`;
+        ctx.fillText(state.guestTitle, bx + 14, by + bh * 0.56);
+        break;
+      }
+      case "Minimal": {
+        ctx.fillStyle = "#fff";
+        ctx.font = `bold ${nameFs}px sans-serif`;
+        ctx.textAlign = "left";
+        ctx.textBaseline = "top";
+        ctx.shadowColor = "rgba(0,0,0,0.95)";
+        ctx.shadowBlur = 12;
+        ctx.fillText(state.guestName, bx, by);
+        ctx.shadowBlur = 0;
+        ctx.fillStyle = "rgba(255,255,255,0.65)";
+        ctx.font = `${titleFs}px sans-serif`;
+        ctx.shadowColor = "rgba(0,0,0,0.95)";
+        ctx.shadowBlur = 8;
+        ctx.fillText(state.guestTitle, bx, by + nameFs + 4);
+        ctx.shadowBlur = 0;
+        break;
+      }
+      case "Sports": {
+        const accentH = Math.round(bh * 0.45);
+        ctx.fillStyle = "#e53e3e";
+        ctx.fillRect(bx, by, bw, accentH);
+        ctx.fillStyle = "rgba(0,0,0,0.92)";
+        ctx.fillRect(bx, by + accentH, bw, bh - accentH);
+        ctx.fillStyle = "#fff";
+        ctx.font = `bold ${Math.round(accentH * 0.7)}px sans-serif`;
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.fillText(state.guestName.toUpperCase(), bx + 12, by + accentH / 2);
+        ctx.fillStyle = "rgba(255,255,255,0.6)";
+        ctx.font = `bold ${Math.round((bh - accentH) * 0.55)}px sans-serif`;
+        ctx.fillText(state.guestTitle.toUpperCase(), bx + 12, by + accentH + (bh - accentH) / 2);
+        break;
+      }
+      case "Classic":
+      default: {
+        // Dark bar with left red stripe
+        ctx.fillStyle = "rgba(0,0,0,0.88)";
+        ctx.fillRect(bx, by, bw, bh);
+        ctx.fillStyle = "#cc0001";
+        ctx.fillRect(bx, by, 5, bh);
+        ctx.fillStyle = "#fff";
+        ctx.font = `bold ${nameFs}px sans-serif`;
+        ctx.textAlign = "left";
+        ctx.textBaseline = "top";
+        ctx.fillText(state.guestName, bx + 16, by + bh * 0.1);
+        ctx.fillStyle = "rgba(255,255,255,0.55)";
+        ctx.font = `${titleFs}px sans-serif`;
+        ctx.fillText(state.guestTitle, bx + 16, by + bh * 0.57);
+        break;
+      }
+    }
+  }
+
   // ── CHAT BURN-IN ───────────────────────────────────────────────────────────
 
   private drawChatBurn(t: number) {
     const style = this.state.chatBurnStyle;
     if (this.isVertical) {
-      // Mobile-native layouts
       switch (style) {
         case "Float":     return this.drawFloatChat();
         case "Sidebar":   return this.drawSidebarChatMobile();
@@ -489,7 +1013,6 @@ export class OverlayRenderer {
     }
   }
 
-  // Desktop bubble chat
   private drawBubbleChat() {
     const { ctx, W, H, state } = this;
     const msgs = state.chatBurnMessages.slice(-4);
@@ -531,7 +1054,6 @@ export class OverlayRenderer {
     });
   }
 
-  // Mobile bubble chat — wider bubbles, full-width stack, no avatar for narrow canvas
   private drawBubbleChatMobile() {
     const { ctx, W, H, state } = this;
     const msgs = state.chatBurnMessages.slice(-5);
@@ -540,17 +1062,15 @@ export class OverlayRenderer {
     const bx = this.px(effPos.x, W);
     const by = this.px(effPos.y, H);
     const maxBubbleW = Math.round(W * 0.9);
-    const lineH = Math.round(H * 0.038);  // slightly smaller for portrait
+    const lineH = Math.round(H * 0.038);
     const fontSize = Math.round(lineH * 0.38);
     msgs.forEach((msg, i) => {
       const my = by + i * (lineH + 4);
       if (my > H - lineH) return;
       ctx.fillStyle = "rgba(0,0,0,0.78)";
       ctx.fillRect(bx, my, maxBubbleW, lineH);
-      // Colour left-edge accent
       ctx.fillStyle = msg.color || "#667eea";
       ctx.fillRect(bx, my, 3, lineH);
-      // Name
       const nameStr = msg.name + ": ";
       ctx.font = `bold ${fontSize}px sans-serif`;
       ctx.textAlign = "left";
@@ -558,7 +1078,6 @@ export class OverlayRenderer {
       ctx.fillStyle = msg.color || "#a78bfa";
       ctx.fillText(nameStr, bx + 8, my + lineH / 2);
       const nameW = ctx.measureText(nameStr).width;
-      // Message text
       ctx.fillStyle = "rgba(255,255,255,0.88)";
       ctx.font = `${Math.round(fontSize * 0.92)}px sans-serif`;
       const available = maxBubbleW - nameW - 16;
@@ -636,7 +1155,6 @@ export class OverlayRenderer {
     });
   }
 
-  // Mobile sidebar — wider panel suited for portrait canvas
   private drawSidebarChatMobile() {
     const { ctx, W, H, state } = this;
     const msgs = state.chatBurnMessages.slice(-6);
@@ -739,17 +1257,44 @@ export class OverlayRenderer {
 
   private drawNews(t: number) {
     const { state } = this;
+    const animProg = Math.min(1, (t - this.newsAnimStartT) / ANIM_DUR);
+    this._newsAnimProg = animProg;
+    const anim = state.newsAnimation || "Fade";
+    const CHAR_ANIMS = ["Typewriter", "Pop-in", "Letter Fade", "Bounce", "Reveal"];
+    const isCharAnim = CHAR_ANIMS.includes(anim);
+
     const effPos = this.pos(state.newsPosition, state.mobileNewsPosition);
     const xBase = this.px(effPos.x, this.W);
     const yBase = this.px(effPos.y, this.H);
+
+    const { ctx, W } = this;
+    ctx.save();
+
+    // Apply whole-overlay animations (not for char-level anims)
+    if (animProg < 1 && !isCharAnim) {
+      const ep = this.easeInOut(animProg);
+      switch (anim) {
+        case "Fade": ctx.globalAlpha *= ep; break;
+        case "→":   ctx.translate(-(1 - ep) * W * 0.5, 0); break;
+        case "←":   ctx.translate( (1 - ep) * W * 0.5, 0); break;
+        case "↓":   ctx.translate(0, -(1 - ep) * 80); break;
+        case "↙":   ctx.translate( (1 - ep) * W * 0.3, -(1 - ep) * 50); break;
+        case "↗":   ctx.translate(-(1 - ep) * W * 0.3,  (1 - ep) * 50); break;
+      }
+    }
+
     switch (state.newsStyle) {
-      case "Breaking":    return this.drawBreaking(yBase);
-      case "Lower Third": return this.drawLowerThird(xBase, yBase);
-      case "Spotlight":   return this.drawSpotlight();
+      case "Breaking":      this.drawBreaking(yBase); break;
+      case "Lower Third":   this.drawLowerThird(xBase, yBase); break;
+      case "Spotlight":     this.drawSpotlight(); break;
+      case "Pop-up":        this.drawNewsPopup(); break;
+      case "Scroll Banner": this.drawScrollBanner(t, yBase); break;
       case "Crawl":
       case "Ticker":
-      default:            return this.drawTicker(t, yBase);
+      default:              this.drawTicker(t, yBase); break;
     }
+
+    ctx.restore();
   }
 
   private drawTicker(t: number, yBase: number) {
@@ -797,10 +1342,10 @@ export class OverlayRenderer {
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText("BREAKING", 10 + badgeW / 2, y + bh / 2);
+    const font = `bold ${Math.round(bh * 0.34)}px sans-serif`;
     ctx.fillStyle = "#fff";
-    ctx.font = `bold ${Math.round(bh * 0.34)}px sans-serif`;
     ctx.textAlign = "left";
-    ctx.fillText(state.newsText, badgeW + 24, y + bh / 2);
+    this.drawAnimText(state.newsText, badgeW + 24, y + bh / 2, font, "#fff", state.newsAnimation, this._newsAnimProg);
   }
 
   private drawLowerThird(xBase: number, yBase: number) {
@@ -812,13 +1357,12 @@ export class OverlayRenderer {
     ctx.fillRect(xBase, y, 5, bh);
     ctx.fillStyle = "rgba(0,0,0,0.9)";
     ctx.fillRect(xBase + 5, y, bw, bh);
-    ctx.fillStyle = "#fff";
-    ctx.font = `bold ${Math.round(bh * 0.36)}px sans-serif`;
-    ctx.textAlign = "left";
+    const font = `bold ${Math.round(bh * 0.36)}px sans-serif`;
     ctx.textBaseline = "top";
-    ctx.fillText(state.newsText, xBase + 18, y + bh * 0.12);
+    this.drawAnimText(state.newsText, xBase + 18, y + bh * 0.12, font, "#fff", state.newsAnimation, this._newsAnimProg);
     ctx.fillStyle = "#cc0001";
     ctx.font = `bold ${Math.round(bh * 0.24)}px sans-serif`;
+    ctx.textAlign = "left";
     ctx.fillText("BintuNet Live", xBase + 18, y + bh * 0.56);
   }
 
@@ -830,8 +1374,8 @@ export class OverlayRenderer {
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, W, H);
     const fs = Math.round(Math.min(W, H) * 0.052);
-    ctx.fillStyle = "#fff";
-    ctx.font = `bold ${fs}px sans-serif`;
+    const font = `bold ${fs}px sans-serif`;
+    ctx.font = font;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     const words = state.newsText.split(" ");
@@ -845,9 +1389,63 @@ export class OverlayRenderer {
     }
     if (cur) lines.push(cur);
     const lh = fs * 1.35;
-    lines.forEach((l, i) => ctx.fillText(l, W / 2, H / 2 - (lines.length - 1) * lh / 2 + i * lh));
+    const startY = H / 2 - (lines.length - 1) * lh / 2;
+    lines.forEach((l, i) => {
+      this.drawAnimText(l, W / 2, startY + i * lh, font, "#fff", state.newsAnimation, this._newsAnimProg);
+    });
     ctx.fillStyle = "#cc0001";
     ctx.fillRect(W / 2 - 30, H / 2 + lines.length * lh / 2 + 8, 60, 3);
+  }
+
+  /** New: centered pop-up card */
+  private drawNewsPopup() {
+    const { ctx, W, H, state } = this;
+    const bw = Math.round(W * (this.isVertical ? 0.88 : 0.65));
+    const bh = Math.round(H * 0.12);
+    const bx = (W - bw) / 2;
+    const by = Math.round(H * 0.42);
+    const g = ctx.createLinearGradient(bx, by, bx, by + bh);
+    g.addColorStop(0, "rgba(15,12,41,0.97)");
+    g.addColorStop(1, "rgba(48,43,99,0.94)");
+    ctx.fillStyle = g;
+    ctx.fillRect(bx, by, bw, bh);
+    // Top accent line
+    const accentG = ctx.createLinearGradient(bx, by, bx + bw, by);
+    accentG.addColorStop(0, "#667eea"); accentG.addColorStop(1, "#a78bfa");
+    ctx.fillStyle = accentG;
+    ctx.fillRect(bx, by, bw, 3);
+    const font = `bold ${Math.round(bh * 0.35)}px sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    this.drawAnimText(state.newsText, bx + bw / 2, by + bh / 2, font, "#fff", state.newsAnimation, this._newsAnimProg);
+  }
+
+  /** New: gradient ticker banner */
+  private drawScrollBanner(t: number, yBase: number) {
+    const { ctx, W, H, state } = this;
+    const bh = Math.max(34, Math.round(H * 0.058));
+    const y = yBase > 0 ? Math.min(H - bh, yBase) : H - bh;
+    const g = ctx.createLinearGradient(0, y, W, y + bh);
+    g.addColorStop(0, "rgba(102,126,234,0.95)");
+    g.addColorStop(0.5, "rgba(118,75,162,0.9)");
+    g.addColorStop(1, "rgba(200,80,192,0.88)");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, y, W, bh);
+    const area = W;
+    ctx.font = `bold ${Math.round(bh * 0.38)}px sans-serif`;
+    const full = state.newsText + "          ✦          " + state.newsText;
+    const tw = ctx.measureText(full).width;
+    const speed = W * 0.09;
+    const offset = (t * speed) % (tw + area);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, y, W, bh);
+    ctx.clip();
+    ctx.fillStyle = "#fff";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    for (let i = 0; i < 3; i++) ctx.fillText(full, -offset + i * (tw + 20), y + bh / 2);
+    ctx.restore();
   }
 
   // ── ADS ────────────────────────────────────────────────────────────────────
@@ -936,7 +1534,7 @@ export class OverlayRenderer {
     ctx.fillText(state.adSub, W / 2, H * 0.57);
   }
 
-  // ── BREAK SCREEN (UI pipe — covers everything with opaque fill) ────────────
+  // ── BREAK SCREEN ───────────────────────────────────────────────────────────
 
   private drawBreak(t: number) {
     switch (this.state.breakStyle) {
