@@ -428,19 +428,18 @@ export async function startStream(streamId: string, reuseUrl = false) {
 
     const bgRenderer = new OverlayRenderer(overlayW, overlayH, currentOverlayState, isVertical, "bg");
     const uiRenderer = new OverlayRenderer(overlayW, overlayH, currentOverlayState, isVertical, "ui");
-    bgRenderer.start(10);
-    uiRenderer.start(10);
-
     const bgPipe = ffmpegProc.stdio[3] as NodeJS.WritableStream;
     const uiPipe = ffmpegProc.stdio[4] as NodeJS.WritableStream;
 
+    // Suppress write errors (FFmpeg exits abruptly on stop and closes the fd)
     bgPipe.on("error", () => {});
     uiPipe.on("error", () => {});
-    bgRenderer.getStream().on("error", () => {});
-    uiRenderer.getStream().on("error", () => {});
 
-    bgRenderer.getStream().pipe(bgPipe, { end: false });
-    uiRenderer.getStream().pipe(uiPipe, { end: false });
+    // Write raw RGBA frames directly to the FFmpeg pipe fds.
+    // This avoids the Readable → pipe() → Writable chain that accumulated
+    // stale once("resume") listeners and caused MaxListenersExceededWarning.
+    bgRenderer.startWritingTo(bgPipe, 10);
+    uiRenderer.startWritingTo(uiPipe, 10);
 
     let gotFrames = false;
     let lastProgressLog = 0;

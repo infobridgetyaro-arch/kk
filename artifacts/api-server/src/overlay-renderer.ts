@@ -237,6 +237,10 @@ export class OverlayRenderer {
     return this.readable;
   }
 
+  /**
+   * Legacy start — pushes frames into the internal Readable so callers can
+   * pipe() it. Kept for backward compatibility; prefer startWritingTo().
+   */
   start(fps = 10) {
     this.running = true;
     this.t0 = Date.now();
@@ -248,17 +252,10 @@ export class OverlayRenderer {
       try {
         const buf = this.renderFrame();
         if (!this.readable.push(buf)) {
-          // Backpressure: FFmpeg's queue is full — it is reading slower than
-          // we write (unlikely with rawvideo but guard anyway).
-          // Add a hard timeout so we don't park here indefinitely if "resume"
-          // fires after the pipe is torn down.
-          let handled = false;
-          const fallback = setTimeout(() => {
-            if (!handled && this.running) tick();
-          }, intervalMs * 3);
+          // Backpressure — wait. Use removeAllListeners so stale listeners
+          // never accumulate if tick() is somehow called twice.
+          this.readable.removeAllListeners("resume");
           this.readable.once("resume", () => {
-            handled = true;
-            clearTimeout(fallback);
             if (this.running) this.timer = setTimeout(tick, intervalMs);
           });
           return;
@@ -266,10 +263,43 @@ export class OverlayRenderer {
       } catch {
         // keep going on render errors
       }
-      // Deadline-based scheduling: subtract encode time so inter-frame wall-
-      // clock gap stays close to intervalMs regardless of how long drawing took.
-      // With raw RGBA this is <2ms, but the deadline logic protects against
-      // any future regression or slow frames.
+      const elapsed = Date.now() - tickStart;
+      this.timer = setTimeout(tick, Math.max(0, intervalMs - elapsed));
+    };
+    tick();
+  }
+
+  /**
+   * Preferred entry-point for stream-manager: writes raw RGBA frames directly
+   * to the FFmpeg pipe fd (dest = ffmpegProc.stdio[3] or [4]).
+   *
+   * Writing directly to the Writable eliminates the Readable → pipe() layer
+   * that caused MaxListenersExceededWarning and stream death:
+   *   - No intermediate Readable buffer
+   *   - No fallback setTimeout racing against once("resume")
+   *   - Single "drain" listener per backpressure event (self-removing via once)
+   */
+  startWritingTo(dest: NodeJS.WritableStream, fps = 10): void {
+    this.running = true;
+    this.t0 = Date.now();
+    const intervalMs = 1000 / fps;
+
+    const tick = () => {
+      if (!this.running) return;
+      const tickStart = Date.now();
+      try {
+        const buf = this.renderFrame();
+        // write() returns false when the OS pipe buffer to FFmpeg is full.
+        // Once() is self-removing, so listeners never accumulate.
+        if (!dest.write(buf)) {
+          dest.once("drain", () => {
+            if (this.running) this.timer = setTimeout(tick, intervalMs);
+          });
+          return;
+        }
+      } catch {
+        // swallow render errors — keep the pipe alive
+      }
       const elapsed = Date.now() - tickStart;
       this.timer = setTimeout(tick, Math.max(0, intervalMs - elapsed));
     };
