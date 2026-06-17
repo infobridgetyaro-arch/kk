@@ -516,6 +516,7 @@ export function stopStream(streamId: string) {
 
   activeStreams.delete(streamId);
   sendStatus(streamId, "idle");
+  broadcastStream(streamId, "chat_clear", {});
   sendLog(streamId, "Stream stopped");
   logger.info({ streamId }, `Stream stopped`);
 }

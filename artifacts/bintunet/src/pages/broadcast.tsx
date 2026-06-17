@@ -30,6 +30,17 @@ interface StreamStats {
   viewers: string | null;
 }
 
+/* ─── Mobile viewport detection ─── */
+function useIsMobile() {
+  const [isMobile, setIsMobile] = useState(() => window.innerWidth < 600);
+  useEffect(() => {
+    const check = () => setIsMobile(window.innerWidth < 600);
+    window.addEventListener("resize", check);
+    return () => window.removeEventListener("resize", check);
+  }, []);
+  return isMobile;
+}
+
 /* ─── WebSocket hook for the stage (no auth required) ─── */
 function useBroadcastWS() {
   const wsRef = useRef<WebSocket | null>(null);
@@ -52,11 +63,20 @@ function useBroadcastWS() {
           const msgs = (msg.data as ChatMessage[]).filter((m) => !seenIds.current.has(m.id));
           msgs.forEach((m) => seenIds.current.add(m.id));
           if (msgs.length) {
-            setChat((prev) => [...prev, ...msgs].slice(-50));
+            setChat((prev) => [...prev, ...msgs].slice(-10));
           }
+        }
+        if (msg.type === "chat_clear") {
+          setChat([]);
+          seenIds.current = new Set();
         }
         if (msg.type === "stats" && msg.data) {
           setStats({ subs: msg.data.subs ?? null, viewers: msg.data.viewers ?? null });
+        }
+        if (msg.type === "status" && (msg.data === "idle" || msg.data === "error")) {
+          setChat([]);
+          seenIds.current = new Set();
+          setStats({ subs: null, viewers: null });
         }
       } catch {}
     };
@@ -97,7 +117,7 @@ function Avatar({ msg, size = 34 }: { msg: ChatMessage; size?: number }) {
 
 /* ─── Chat styles ─── */
 
-function TVChat({ messages }: { messages: ChatMessage[] }) {
+function TVChat({ messages, isMobile }: { messages: ChatMessage[]; isMobile?: boolean }) {
   // Al Jazeera style: slides in from bottom-right, max 6 visible, auto-expire after 10s
   const [visible, setVisible] = useState<(ChatMessage & { key: number; entering: boolean })[]>([]);
   const counterRef = useRef(0);
@@ -126,9 +146,9 @@ function TVChat({ messages }: { messages: ChatMessage[] }) {
 
   return (
     <div style={{
-      position: "fixed", bottom: 110, right: 28,
+      position: "fixed", bottom: isMobile ? 60 : 110, right: isMobile ? 6 : 28,
       display: "flex", flexDirection: "column", gap: 8, alignItems: "flex-end",
-      zIndex: 20, maxWidth: 340,
+      zIndex: 20, maxWidth: isMobile ? "calc(100vw - 14px)" : 340,
     }}>
       {visible.map((msg) => (
         <div
@@ -139,26 +159,29 @@ function TVChat({ messages }: { messages: ChatMessage[] }) {
             border: `1px solid rgba(255,255,255,0.1)`,
             borderLeft: `3px solid ${accentColor(msg)}`,
             borderRadius: "10px 10px 10px 10px",
-            padding: "10px 14px",
-            display: "flex", gap: 10, alignItems: "flex-start",
-            minWidth: 200, maxWidth: 340,
+            padding: isMobile ? "8px 10px" : "10px 14px",
+            display: "flex", gap: 8, alignItems: "flex-start",
+            minWidth: isMobile ? 140 : 200,
+            maxWidth: isMobile ? "calc(100vw - 14px)" : 340,
             transform: msg.entering ? "translateX(60px)" : "translateX(0)",
             opacity: msg.entering ? 0 : 1,
             transition: "transform 0.4s cubic-bezier(0.34,1.56,0.64,1), opacity 0.3s ease",
             boxShadow: "0 4px 24px rgba(0,0,0,0.6)",
+            boxSizing: "border-box",
           }}
         >
-          <Avatar msg={msg} size={30} />
-          <div style={{ minWidth: 0, flex: 1 }}>
+          <Avatar msg={msg} size={isMobile ? 22 : 30} />
+          <div style={{ minWidth: 0, flex: 1, overflow: "hidden" }}>
             <div style={{
-              fontSize: 11, fontWeight: 800, color: accentColor(msg),
+              fontSize: isMobile ? 10 : 11, fontWeight: 800, color: accentColor(msg),
               marginBottom: 2, display: "flex", alignItems: "center", gap: 5,
+              overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
             }}>
               {msg.authorName}
-              {msg.isOwner && <span style={{ fontSize: 8, background: "#f59e0b", color: "#000", padding: "1px 4px", borderRadius: 3, fontWeight: 900 }}>HOST</span>}
-              {msg.isModerator && !msg.isOwner && <span style={{ fontSize: 8, background: "#6366f1", color: "#fff", padding: "1px 4px", borderRadius: 3, fontWeight: 900 }}>MOD</span>}
+              {msg.isOwner && <span style={{ fontSize: 7, background: "#f59e0b", color: "#000", padding: "1px 3px", borderRadius: 3, fontWeight: 900, flexShrink: 0 }}>HOST</span>}
+              {msg.isModerator && !msg.isOwner && <span style={{ fontSize: 7, background: "#6366f1", color: "#fff", padding: "1px 3px", borderRadius: 3, fontWeight: 900, flexShrink: 0 }}>MOD</span>}
             </div>
-            <div style={{ fontSize: 13, color: "#fff", lineHeight: 1.4, wordBreak: "break-word", fontWeight: 400 }}>
+            <div style={{ fontSize: isMobile ? 11 : 13, color: "#fff", lineHeight: 1.4, wordBreak: "break-word", fontWeight: 400 }}>
               {msg.text}
             </div>
           </div>
@@ -168,28 +191,30 @@ function TVChat({ messages }: { messages: ChatMessage[] }) {
   );
 }
 
-function BubbleChat({ messages }: { messages: ChatMessage[] }) {
+function BubbleChat({ messages, isMobile }: { messages: ChatMessage[]; isMobile?: boolean }) {
   const visible = messages.slice(-8);
   return (
     <div style={{
-      position: "fixed", bottom: 110, right: 24,
+      position: "fixed", bottom: isMobile ? 60 : 110, right: isMobile ? 6 : 24,
       display: "flex", flexDirection: "column", gap: 6, alignItems: "flex-end",
-      zIndex: 20, maxWidth: 320,
+      zIndex: 20, maxWidth: isMobile ? "calc(100vw - 14px)" : 320,
     }}>
-      {visible.map((msg, i) => (
+      {visible.map((msg) => (
         <div key={msg.id} style={{
           display: "flex", gap: 7, alignItems: "flex-end",
           animation: "bubble-in 0.35s cubic-bezier(0.34,1.56,0.64,1) forwards",
+          maxWidth: isMobile ? "calc(100vw - 14px)" : 320,
         }}>
-          <Avatar msg={msg} size={26} />
-          <div style={{ maxWidth: 240 }}>
-            <div style={{ fontSize: 9, color: "rgba(255,255,255,0.5)", marginBottom: 2, textAlign: "right" }}>{msg.authorName}</div>
+          <Avatar msg={msg} size={isMobile ? 20 : 26} />
+          <div style={{ maxWidth: isMobile ? "calc(100vw - 50px)" : 240, minWidth: 0 }}>
+            <div style={{ fontSize: 9, color: "rgba(255,255,255,0.5)", marginBottom: 2, textAlign: "right", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{msg.authorName}</div>
             <div style={{
               background: "linear-gradient(135deg, #667eea, #764ba2)",
               borderRadius: "16px 16px 4px 16px",
-              padding: "8px 12px",
-              color: "#fff", fontSize: 13, lineHeight: 1.4,
+              padding: isMobile ? "6px 10px" : "8px 12px",
+              color: "#fff", fontSize: isMobile ? 11 : 13, lineHeight: 1.4,
               boxShadow: "0 4px 16px rgba(102,126,234,0.4)",
+              wordBreak: "break-word",
             }}>
               {msg.text}
             </div>
@@ -201,24 +226,26 @@ function BubbleChat({ messages }: { messages: ChatMessage[] }) {
   );
 }
 
-function NeonChat({ messages }: { messages: ChatMessage[] }) {
+function NeonChat({ messages, isMobile }: { messages: ChatMessage[]; isMobile?: boolean }) {
   const visible = messages.slice(-10);
   const cols = ["#00fff0", "#f0f", "#ffe500", "#ff6b6b", "#b8ff3c", "#00b4d8"];
   return (
     <div style={{
-      position: "fixed", bottom: 110, right: 24,
+      position: "fixed", bottom: isMobile ? 60 : 110, right: isMobile ? 6 : 24,
       display: "flex", flexDirection: "column", gap: 4,
-      zIndex: 20, maxWidth: 340,
+      zIndex: 20, maxWidth: isMobile ? "calc(100vw - 14px)" : 340,
+      width: isMobile ? "calc(100vw - 14px)" : undefined,
       background: "rgba(5,5,16,0.9)", backdropFilter: "blur(12px)",
-      borderRadius: 12, padding: "10px 14px",
+      borderRadius: 12, padding: isMobile ? "8px 10px" : "10px 14px",
       border: "1px solid rgba(0,255,240,0.15)",
+      boxSizing: "border-box",
     }}>
       {visible.map((msg, i) => {
         const c = cols[i % cols.length];
         return (
-          <div key={msg.id} style={{ display: "flex", gap: 7, alignItems: "baseline", animation: "neon-in 0.25s ease" }}>
-            <span style={{ fontSize: 11, fontWeight: 800, color: c, textShadow: `0 0 8px ${c}`, flexShrink: 0 }}>{msg.authorName}:</span>
-            <span style={{ fontSize: 12, color: "rgba(255,255,255,0.85)", wordBreak: "break-word" }}>{msg.text}</span>
+          <div key={msg.id} style={{ display: "flex", gap: 6, alignItems: "baseline", animation: "neon-in 0.25s ease", overflow: "hidden" }}>
+            <span style={{ fontSize: isMobile ? 10 : 11, fontWeight: 800, color: c, textShadow: `0 0 8px ${c}`, flexShrink: 0, maxWidth: isMobile ? "40%" : undefined, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{msg.authorName}:</span>
+            <span style={{ fontSize: isMobile ? 10 : 12, color: "rgba(255,255,255,0.85)", wordBreak: "break-word", minWidth: 0 }}>{msg.text}</span>
           </div>
         );
       })}
@@ -227,26 +254,28 @@ function NeonChat({ messages }: { messages: ChatMessage[] }) {
   );
 }
 
-function GlassChat({ messages }: { messages: ChatMessage[] }) {
+function GlassChat({ messages, isMobile }: { messages: ChatMessage[]; isMobile?: boolean }) {
   const visible = messages.slice(-5);
   return (
     <div style={{
-      position: "fixed", bottom: 110, right: 24,
+      position: "fixed", bottom: isMobile ? 60 : 110, right: isMobile ? 6 : 24,
       display: "flex", flexDirection: "column", gap: 8, alignItems: "flex-end",
-      zIndex: 20, maxWidth: 340,
+      zIndex: 20, maxWidth: isMobile ? "calc(100vw - 14px)" : 340,
     }}>
       {visible.map((msg) => (
         <div key={msg.id} style={{
           background: "rgba(255,255,255,0.08)", backdropFilter: "blur(24px)",
           border: "1px solid rgba(255,255,255,0.18)", borderRadius: 14,
-          padding: "10px 14px", display: "flex", gap: 10,
+          padding: isMobile ? "8px 10px" : "10px 14px", display: "flex", gap: 8,
           animation: "glass-in 0.4s cubic-bezier(0.34,1.56,0.64,1)",
           boxShadow: "0 8px 32px rgba(0,0,0,0.5)",
+          maxWidth: isMobile ? "calc(100vw - 14px)" : 340,
+          boxSizing: "border-box",
         }}>
-          <Avatar msg={msg} size={28} />
-          <div>
-            <div style={{ fontSize: 10, fontWeight: 700, color: "rgba(255,255,255,0.6)", marginBottom: 2 }}>{msg.authorName}</div>
-            <div style={{ fontSize: 13, color: "#fff", wordBreak: "break-word" }}>{msg.text}</div>
+          <Avatar msg={msg} size={isMobile ? 22 : 28} />
+          <div style={{ minWidth: 0, flex: 1, overflow: "hidden" }}>
+            <div style={{ fontSize: 10, fontWeight: 700, color: "rgba(255,255,255,0.6)", marginBottom: 2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{msg.authorName}</div>
+            <div style={{ fontSize: isMobile ? 11 : 13, color: "#fff", wordBreak: "break-word" }}>{msg.text}</div>
           </div>
         </div>
       ))}
@@ -255,15 +284,16 @@ function GlassChat({ messages }: { messages: ChatMessage[] }) {
   );
 }
 
-function CompactChat({ messages }: { messages: ChatMessage[] }) {
+function CompactChat({ messages, isMobile }: { messages: ChatMessage[]; isMobile?: boolean }) {
   const visible = messages.slice(-12);
   return (
     <div style={{
-      position: "fixed", bottom: 110, right: 24,
-      zIndex: 20, width: 300,
+      position: "fixed", bottom: isMobile ? 60 : 110, right: isMobile ? 6 : 24,
+      zIndex: 20, width: isMobile ? "calc(100vw - 14px)" : 300,
       background: "rgba(0,0,0,0.82)", backdropFilter: "blur(12px)",
       borderRadius: 12, overflow: "hidden",
       border: "1px solid rgba(255,255,255,0.08)",
+      boxSizing: "border-box",
     }}>
       <div style={{ padding: "6px 10px", borderBottom: "1px solid rgba(255,255,255,0.07)", display: "flex", alignItems: "center", gap: 6 }}>
         <div style={{ width: 6, height: 6, borderRadius: "50%", background: "#e53e3e", animation: "pulse 1.2s infinite" }} />
@@ -277,11 +307,12 @@ function CompactChat({ messages }: { messages: ChatMessage[] }) {
           borderBottom: "1px solid rgba(255,255,255,0.04)",
           background: i % 2 === 0 ? "rgba(255,255,255,0.015)" : "transparent",
           animation: "compact-in 0.2s ease",
+          overflow: "hidden",
         }}>
           <Avatar msg={msg} size={20} />
-          <div style={{ minWidth: 0, flex: 1 }}>
-            <span style={{ fontSize: 10, fontWeight: 800, color: msg.isOwner ? "#f59e0b" : msg.isModerator ? "#a78bfa" : "#6ee7b7", marginRight: 4 }}>{msg.authorName}</span>
-            <span style={{ fontSize: 11, color: "rgba(255,255,255,0.75)", wordBreak: "break-word" }}>{msg.text}</span>
+          <div style={{ minWidth: 0, flex: 1, overflow: "hidden" }}>
+            <span style={{ fontSize: isMobile ? 9 : 10, fontWeight: 800, color: msg.isOwner ? "#f59e0b" : msg.isModerator ? "#a78bfa" : "#6ee7b7", marginRight: 4 }}>{msg.authorName}</span>
+            <span style={{ fontSize: isMobile ? 10 : 11, color: "rgba(255,255,255,0.75)", wordBreak: "break-word" }}>{msg.text}</span>
           </div>
         </div>
       ))}
@@ -290,13 +321,13 @@ function CompactChat({ messages }: { messages: ChatMessage[] }) {
   );
 }
 
-function ToastChat({ messages }: { messages: ChatMessage[] }) {
+function ToastChat({ messages, isMobile }: { messages: ChatMessage[]; isMobile?: boolean }) {
   const visible = messages.slice(-4);
   return (
     <div style={{
-      position: "fixed", bottom: 110, right: 24,
+      position: "fixed", bottom: isMobile ? 60 : 110, right: isMobile ? 6 : 24,
       display: "flex", flexDirection: "column", gap: 8,
-      zIndex: 20,
+      zIndex: 20, maxWidth: isMobile ? "calc(100vw - 14px)" : undefined,
     }}>
       {visible.map((msg, i) => {
         const age = visible.length - 1 - i;
@@ -306,19 +337,20 @@ function ToastChat({ messages }: { messages: ChatMessage[] }) {
             background: "rgba(15,15,30,0.92)", backdropFilter: "blur(16px)",
             border: "1px solid rgba(255,255,255,0.1)",
             borderLeft: `3px solid ${accentColor}`,
-            borderRadius: 10, padding: "9px 14px",
-            display: "flex", gap: 10, alignItems: "center",
-            maxWidth: 320,
+            borderRadius: 10, padding: isMobile ? "7px 10px" : "9px 14px",
+            display: "flex", gap: 8, alignItems: "center",
+            maxWidth: isMobile ? "calc(100vw - 14px)" : 320,
+            boxSizing: "border-box",
             transform: `scale(${1 - age * 0.03}) translateX(${age * 6}px)`,
             opacity: 1 - age * 0.2,
             transition: "all 0.35s ease",
             animation: i === visible.length - 1 ? "toast-in 0.4s cubic-bezier(0.34,1.56,0.64,1)" : "none",
             boxShadow: i === visible.length - 1 ? "0 8px 28px rgba(0,0,0,0.6)" : "none",
           }}>
-            <Avatar msg={msg} size={26} />
-            <div style={{ minWidth: 0 }}>
-              <div style={{ fontSize: 10, fontWeight: 800, color: accentColor, marginBottom: 1 }}>{msg.authorName}</div>
-              <div style={{ fontSize: 12, color: "#fff", wordBreak: "break-word", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 230 }}>{msg.text}</div>
+            <Avatar msg={msg} size={isMobile ? 20 : 26} />
+            <div style={{ minWidth: 0, flex: 1, overflow: "hidden" }}>
+              <div style={{ fontSize: isMobile ? 9 : 10, fontWeight: 800, color: accentColor, marginBottom: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{msg.authorName}</div>
+              <div style={{ fontSize: isMobile ? 10 : 12, color: "#fff", wordBreak: "break-word", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{msg.text}</div>
             </div>
           </div>
         );
@@ -867,6 +899,7 @@ function StageIdle({ connected }: { connected: boolean }) {
 
 export default function BroadcastPage() {
   const { state, chat, stats } = useBroadcastWS();
+  const isMobile = useIsMobile();
   const [connected, setConnected] = useState(false);
 
   // Track connection status
@@ -880,7 +913,7 @@ export default function BroadcastPage() {
   return (
     <div style={{
       position: "fixed", inset: 0,
-      background: hasOverlay ? "transparent" : "transparent",
+      background: "transparent",
       fontFamily: "'Inter', 'Helvetica Neue', Arial, sans-serif",
       overflow: "hidden",
     }}>
@@ -892,13 +925,13 @@ export default function BroadcastPage() {
       {/* Chat messages */}
       {state && !state.breakActive && !state.adActive && (() => {
         switch (state.chatStyle) {
-          case "TV": return <TVChat messages={chat} />;
-          case "Bubble": return <BubbleChat messages={chat} />;
-          case "Neon": return <NeonChat messages={chat} />;
-          case "Glass": return <GlassChat messages={chat} />;
-          case "Compact": return <CompactChat messages={chat} />;
-          case "Toast": return <ToastChat messages={chat} />;
-          default: return <TVChat messages={chat} />;
+          case "TV": return <TVChat messages={chat} isMobile={isMobile} />;
+          case "Bubble": return <BubbleChat messages={chat} isMobile={isMobile} />;
+          case "Neon": return <NeonChat messages={chat} isMobile={isMobile} />;
+          case "Glass": return <GlassChat messages={chat} isMobile={isMobile} />;
+          case "Compact": return <CompactChat messages={chat} isMobile={isMobile} />;
+          case "Toast": return <ToastChat messages={chat} isMobile={isMobile} />;
+          default: return <TVChat messages={chat} isMobile={isMobile} />;
         }
       })()}
 

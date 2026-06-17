@@ -186,7 +186,7 @@ export function startLiveCountPolling() {
           broadcastStream(stream.id, "chat", messages);
           // Push chat messages into FFmpeg overlay renderer
           updateStreamOverlays({
-            chatBurnMessages: messages.slice(-20).map((m) => ({
+            chatBurnMessages: messages.slice(-10).map((m) => ({
               name: m.authorName,
               text: m.text,
               color: m.isModerator ? "#34d399" : m.isMember ? "#a78bfa" : undefined,
@@ -200,7 +200,7 @@ export function startLiveCountPolling() {
     }
   };
 
-  chatInterval = setInterval(pollChat, 7_000);
+  chatInterval = setInterval(pollChat, 5_000);
 }
 
 export function stopLiveCountPolling() {

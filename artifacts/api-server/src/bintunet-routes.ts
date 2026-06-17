@@ -459,9 +459,9 @@ export async function registerBintunetRoutes(
       } catch {}
     }
     if (allMsgs.length > 0) {
-      updateStreamOverlays({ chatBurnMessages: allMsgs.slice(-20) });
+      updateStreamOverlays({ chatBurnMessages: allMsgs.slice(-10) });
     }
-  }, 6000);
+  }, 5000);
   httpServer.on("close", () => clearInterval(chatFeedTimer));
 
   startLiveCountPolling();
