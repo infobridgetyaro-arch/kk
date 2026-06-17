@@ -16,7 +16,7 @@ import {
 } from "./stream-manager";
 import { getTikTokStreamUrl } from "./tiktok-extractor";
 import { startLiveCountPolling, stopLiveCountPolling, getLiveChatId, fetchLiveChat } from "./youtube-counter";
-import type { OverlayPosition } from "./overlay-renderer";
+import type { OverlayPosition, ChatBurnMessage } from "./overlay-renderer";
 
 interface BroadcastState {
   newsActive: boolean;
@@ -34,6 +34,13 @@ interface BroadcastState {
   chatStyle: string;
   statsActive: boolean;
   statsPosition: OverlayPosition;
+  subsOverlayActive: boolean;
+  subsStyle: string;
+  subsPosition: OverlayPosition;
+  subsGoal: number;
+  chatBurnActive: boolean;
+  chatBurnStyle: string;
+  chatBurnPosition: OverlayPosition;
 }
 
 let broadcastState: BroadcastState = {
@@ -52,6 +59,13 @@ let broadcastState: BroadcastState = {
   chatStyle: "TV",
   statsActive: true,
   statsPosition: { x: 2, y: 2 },
+  subsOverlayActive: false,
+  subsStyle: "HUD",
+  subsPosition: { x: 88, y: 2 },
+  subsGoal: 1000000,
+  chatBurnActive: false,
+  chatBurnStyle: "Bubble",
+  chatBurnPosition: { x: 2, y: 62 },
 };
 
 declare module "express-session" {
@@ -390,20 +404,27 @@ export async function registerBintunetRoutes(
     broadcastGlobal("broadcast", broadcastState);
     // Push to all active FFmpeg overlay renderers immediately
     updateStreamOverlays({
-      newsActive:   broadcastState.newsActive,
-      newsText:     broadcastState.newsText,
-      newsStyle:    broadcastState.newsStyle,
-      newsPosition: broadcastState.newsPosition,
-      adActive:     broadcastState.adActive,
-      adText:       broadcastState.adText,
-      adSub:        broadcastState.adSub,
-      adStyle:      broadcastState.adStyle,
-      adPosition:   broadcastState.adPosition,
-      breakActive:  broadcastState.breakActive,
-      breakText:    broadcastState.breakText,
-      breakStyle:   broadcastState.breakStyle,
-      statsActive:  broadcastState.statsActive,
-      statsPosition: broadcastState.statsPosition,
+      newsActive:        broadcastState.newsActive,
+      newsText:          broadcastState.newsText,
+      newsStyle:         broadcastState.newsStyle,
+      newsPosition:      broadcastState.newsPosition,
+      adActive:          broadcastState.adActive,
+      adText:            broadcastState.adText,
+      adSub:             broadcastState.adSub,
+      adStyle:           broadcastState.adStyle,
+      adPosition:        broadcastState.adPosition,
+      breakActive:       broadcastState.breakActive,
+      breakText:         broadcastState.breakText,
+      breakStyle:        broadcastState.breakStyle,
+      statsActive:       broadcastState.statsActive,
+      statsPosition:     broadcastState.statsPosition,
+      subsOverlayActive: broadcastState.subsOverlayActive,
+      subsStyle:         broadcastState.subsStyle,
+      subsPosition:      broadcastState.subsPosition,
+      subsGoal:          broadcastState.subsGoal,
+      chatBurnActive:    broadcastState.chatBurnActive,
+      chatBurnStyle:     broadcastState.chatBurnStyle,
+      chatBurnPosition:  broadcastState.chatBurnPosition,
     });
     res.json(broadcastState);
   });
@@ -416,6 +437,32 @@ export async function registerBintunetRoutes(
       ws.send(JSON.stringify({ type: "broadcast", streamId: null, data: broadcastState }));
     }
   });
+
+  // Feed live chat messages into overlay renderers every 6 s
+  const chatFeedTimer = setInterval(async () => {
+    if (!broadcastState.chatBurnActive) return;
+    const streams = storage.getStreams().filter((s) => s.status === "streaming");
+    const allMsgs: ChatBurnMessage[] = [];
+    for (const s of streams) {
+      const chatId = getLiveChatId(s.id);
+      if (!chatId) continue;
+      try {
+        const msgs = (await fetchLiveChat(s.id, chatId)) as any[];
+        for (const m of msgs.slice(-10)) {
+          allMsgs.push({
+            name: m.authorName || "Viewer",
+            text: m.text || "",
+            color: m.isModerator ? "#34d399" : m.isMember ? "#a78bfa" : undefined,
+            ts: m.publishedAt ? new Date(m.publishedAt).getTime() : Date.now(),
+          });
+        }
+      } catch {}
+    }
+    if (allMsgs.length > 0) {
+      updateStreamOverlays({ chatBurnMessages: allMsgs.slice(-20) });
+    }
+  }, 6000);
+  httpServer.on("close", () => clearInterval(chatFeedTimer));
 
   startLiveCountPolling();
   httpServer.on("close", stopLiveCountPolling);

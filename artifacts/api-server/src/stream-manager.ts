@@ -350,6 +350,9 @@ export async function startStream(streamId: string) {
     renderer.start(10);
 
     const overlayPipe = ffmpegProc.stdio[3] as NodeJS.WritableStream;
+    // Suppress ECONNRESET when FFmpeg exits abruptly — otherwise Node crashes
+    overlayPipe.on("error", () => {});
+    renderer.getStream().on("error", () => {});
     renderer.getStream().pipe(overlayPipe, { end: false });
 
     let gotFrames = false;

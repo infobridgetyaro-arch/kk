@@ -6,6 +6,13 @@ export interface OverlayPosition {
   y: number; // 0–100 % from top
 }
 
+export interface ChatBurnMessage {
+  name: string;
+  text: string;
+  color?: string; // #hex for mod / member
+  ts: number;     // Date.now() when received
+}
+
 export interface OverlayState {
   newsActive: boolean;
   newsText: string;
@@ -23,6 +30,16 @@ export interface OverlayState {
   statsPosition: OverlayPosition;
   subs: string | null;
   viewers: string | null;
+  // ── Subscriber count overlay ────────────────────────────────────────────────
+  subsOverlayActive: boolean;
+  subsStyle: string; // "Minimal" | "Animated" | "Card" | "HUD" | "Goal"
+  subsPosition: OverlayPosition;
+  subsGoal: number;
+  // ── Chat burn-in overlay ─────────────────────────────────────────────────────
+  chatBurnActive: boolean;
+  chatBurnStyle: string; // "Bubble" | "Float" | "Sidebar" | "Highlight" | "Ticker"
+  chatBurnPosition: OverlayPosition;
+  chatBurnMessages: ChatBurnMessage[];
 }
 
 export function defaultOverlayState(): OverlayState {
@@ -43,6 +60,14 @@ export function defaultOverlayState(): OverlayState {
     statsPosition: { x: 2, y: 2 },
     subs: null,
     viewers: null,
+    subsOverlayActive: false,
+    subsStyle: "HUD",
+    subsPosition: { x: 88, y: 2 },
+    subsGoal: 1000000,
+    chatBurnActive: false,
+    chatBurnStyle: "Bubble",
+    chatBurnPosition: { x: 2, y: 62 },
+    chatBurnMessages: [],
   };
 }
 
@@ -122,6 +147,8 @@ export class OverlayRenderer {
     } else {
       if (state.adActive) this.drawAd();
       if (state.newsActive) this.drawNews(t);
+      if (state.subsOverlayActive && state.subs) this.drawSubsOverlay(t);
+      if (state.chatBurnActive && state.chatBurnMessages.length > 0) this.drawChatBurn(t);
       this.drawStats();
     }
 
@@ -139,7 +166,6 @@ export class OverlayRenderer {
     const bh = Math.max(22, Math.round(H * 0.038));
     let cx = x;
 
-    // LIVE badge
     const liveW = Math.round(W * 0.085);
     ctx.fillStyle = "rgba(0,0,0,0.82)";
     ctx.fillRect(cx, y, liveW, bh);
@@ -172,6 +198,420 @@ export class OverlayRenderer {
 
     if (state.subs) statBadge(state.subs, "subs", "#a78bfa");
     if (state.viewers) statBadge(state.viewers, "viewers", "#34d399");
+  }
+
+  // ─── SUBSCRIBER COUNT OVERLAY ─────────────────────────────────────────────
+
+  private drawSubsOverlay(t: number) {
+    switch (this.state.subsStyle) {
+      case "Minimal":   return this.drawMinimalCounter();
+      case "Animated":  return this.drawAnimatedCounter(t);
+      case "Card":      return this.drawCardBadge(t);
+      case "Goal":      return this.drawGoalBar();
+      case "HUD":
+      default:          return this.drawHUDCounter();
+    }
+  }
+
+  private drawMinimalCounter() {
+    const { ctx, W, H, state } = this;
+    const x = this.px(state.subsPosition.x, W);
+    const y = this.px(state.subsPosition.y, H);
+    const fs = Math.round(Math.min(W, H) * 0.062);
+    ctx.fillStyle = "#fff";
+    ctx.font = `bold ${fs}px sans-serif`;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "top";
+    ctx.shadowColor = "rgba(0,0,0,0.8)";
+    ctx.shadowBlur = 8;
+    ctx.fillText(state.subs!, x, y);
+    ctx.shadowBlur = 0;
+    const fs2 = Math.round(fs * 0.38);
+    ctx.fillStyle = "rgba(255,255,255,0.55)";
+    ctx.font = `${fs2}px sans-serif`;
+    ctx.fillText("SUBSCRIBERS", x, y + fs + 4);
+  }
+
+  private drawAnimatedCounter(t: number) {
+    const { ctx, W, H, state } = this;
+    const x = this.px(state.subsPosition.x, W);
+    const y = this.px(state.subsPosition.y, H);
+    const bw = Math.round(W * 0.22);
+    const bh = Math.round(H * 0.1);
+    const glow = 0.5 + 0.5 * Math.sin(t * 2.5);
+
+    // Background card
+    ctx.fillStyle = "rgba(0,0,0,0.78)";
+    ctx.fillRect(x, y, bw, bh);
+
+    // Animated accent border
+    ctx.strokeStyle = `rgba(167,139,250,${0.4 + glow * 0.5})`;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x, y, bw, bh);
+
+    // Glow
+    ctx.shadowColor = `rgba(167,139,250,${glow * 0.6})`;
+    ctx.shadowBlur = 12;
+
+    const fs = Math.round(bh * 0.44);
+    ctx.fillStyle = "#fff";
+    ctx.font = `bold ${fs}px sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(state.subs!, x + bw / 2, y + bh * 0.43);
+    ctx.shadowBlur = 0;
+
+    ctx.fillStyle = "rgba(167,139,250,0.85)";
+    ctx.font = `bold ${Math.round(bh * 0.22)}px sans-serif`;
+    ctx.fillText("SUBSCRIBERS", x + bw / 2, y + bh * 0.77);
+  }
+
+  private drawCardBadge(t: number) {
+    const { ctx, W, H, state } = this;
+    const x = this.px(state.subsPosition.x, W);
+    const y = this.px(state.subsPosition.y, H);
+    const bw = Math.round(W * 0.26);
+    const bh = Math.round(H * 0.11);
+    const iconSz = Math.round(bh * 0.56);
+
+    // Glass card bg
+    const g = ctx.createLinearGradient(x, y, x + bw, y + bh);
+    g.addColorStop(0, "rgba(20,20,40,0.88)");
+    g.addColorStop(1, "rgba(40,20,80,0.85)");
+    ctx.fillStyle = g;
+    ctx.fillRect(x, y, bw, bh);
+    ctx.strokeStyle = "rgba(167,139,250,0.35)";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x, y, bw, bh);
+
+    // Channel icon circle
+    const cx2 = x + bh / 2;
+    const cy2 = y + bh / 2;
+    ctx.fillStyle = "#a78bfa";
+    ctx.beginPath();
+    ctx.arc(cx2, cy2, iconSz / 2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#fff";
+    ctx.font = `bold ${Math.round(iconSz * 0.5)}px sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("▶", cx2, cy2);
+
+    // Text
+    const tx = x + bh + 8;
+    ctx.fillStyle = "rgba(255,255,255,0.55)";
+    ctx.font = `${Math.round(bh * 0.2)}px sans-serif`;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "top";
+    ctx.fillText("SUBSCRIBERS", tx, y + bh * 0.14);
+
+    ctx.fillStyle = "#fff";
+    ctx.font = `bold ${Math.round(bh * 0.42)}px sans-serif`;
+    ctx.textBaseline = "middle";
+    ctx.fillText(state.subs!, tx, y + bh * 0.6);
+  }
+
+  private drawHUDCounter() {
+    const { ctx, W, H, state } = this;
+    const x = this.px(state.subsPosition.x, W);
+    const y = this.px(state.subsPosition.y, H);
+    const bh = Math.max(20, Math.round(H * 0.038));
+    const label = `SUBS: ${state.subs}`;
+    const bw = Math.round(W * 0.14);
+
+    ctx.fillStyle = "rgba(0,0,0,0.82)";
+    ctx.fillRect(x, y, bw, bh);
+    ctx.fillStyle = "#a78bfa";
+    ctx.fillRect(x, y, 3, bh);
+
+    ctx.fillStyle = "#fff";
+    ctx.font = `bold ${Math.round(bh * 0.5)}px sans-serif`;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(label, x + 8, y + bh / 2);
+  }
+
+  private drawGoalBar() {
+    const { ctx, W, H, state } = this;
+    const x = this.px(state.subsPosition.x, W);
+    const y = this.px(state.subsPosition.y, H);
+    const bw = Math.round(W * 0.3);
+    const bh = Math.round(H * 0.075);
+
+    // Parse current subs (e.g. "1.2M" → number)
+    const rawSubs = state.subs || "0";
+    let currentNum = parseFloat(rawSubs);
+    if (rawSubs.endsWith("M")) currentNum *= 1_000_000;
+    else if (rawSubs.endsWith("K")) currentNum *= 1_000;
+    const progress = Math.min(1, currentNum / Math.max(1, state.subsGoal));
+
+    // Card bg
+    ctx.fillStyle = "rgba(0,0,0,0.82)";
+    ctx.fillRect(x, y, bw, bh);
+
+    // Progress track
+    const barY = y + bh * 0.58;
+    const barH = Math.round(bh * 0.2);
+    const barX = x + 8;
+    const barW = bw - 16;
+    ctx.fillStyle = "rgba(255,255,255,0.12)";
+    ctx.fillRect(barX, barY, barW, barH);
+
+    const fg = ctx.createLinearGradient(barX, barY, barX + barW, barY);
+    fg.addColorStop(0, "#667eea");
+    fg.addColorStop(1, "#a78bfa");
+    ctx.fillStyle = fg;
+    ctx.fillRect(barX, barY, Math.round(barW * progress), barH);
+
+    const fs = Math.round(bh * 0.3);
+    ctx.fillStyle = "#fff";
+    ctx.font = `bold ${fs}px sans-serif`;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "top";
+    ctx.fillText(rawSubs, x + 8, y + bh * 0.08);
+
+    const goalFmt = this.formatGoal(state.subsGoal);
+    ctx.fillStyle = "rgba(255,255,255,0.45)";
+    ctx.font = `${Math.round(fs * 0.8)}px sans-serif`;
+    ctx.fillText(` / ${goalFmt} goal`, x + 8 + ctx.measureText(rawSubs).width, y + bh * 0.12);
+
+    const pctStr = `${Math.round(progress * 100)}%`;
+    ctx.fillStyle = "rgba(167,139,250,0.9)";
+    ctx.font = `bold ${Math.round(fs * 0.7)}px sans-serif`;
+    ctx.textAlign = "right";
+    ctx.fillText(pctStr, x + bw - 8, y + bh * 0.1);
+  }
+
+  private formatGoal(n: number): string {
+    if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n % 1_000_000 === 0 ? 0 : 1)}M`;
+    if (n >= 1_000) return `${(n / 1_000).toFixed(n % 1_000 === 0 ? 0 : 1)}K`;
+    return String(n);
+  }
+
+  // ─── CHAT BURN-IN ─────────────────────────────────────────────────────────
+
+  private drawChatBurn(t: number) {
+    switch (this.state.chatBurnStyle) {
+      case "Float":     return this.drawFloatChat();
+      case "Sidebar":   return this.drawSidebarChat();
+      case "Highlight": return this.drawHighlightChat();
+      case "Ticker":    return this.drawTickerChat(t);
+      case "Bubble":
+      default:          return this.drawBubbleChat();
+    }
+  }
+
+  private drawBubbleChat() {
+    const { ctx, W, H, state } = this;
+    const msgs = state.chatBurnMessages.slice(-4);
+    if (!msgs.length) return;
+
+    const bx = this.px(state.chatBurnPosition.x, W);
+    const by = this.px(state.chatBurnPosition.y, H);
+    const maxBubbleW = Math.round(W * 0.45);
+    const lineH = Math.round(H * 0.05);
+    const fontSize = Math.round(lineH * 0.36);
+    const avatarR = Math.round(lineH * 0.32);
+
+    msgs.forEach((msg, i) => {
+      const my = by + i * (lineH + 5);
+      if (my > H - lineH) return;
+
+      // Bubble bg
+      ctx.fillStyle = "rgba(0,0,0,0.76)";
+      ctx.fillRect(bx, my, maxBubbleW, lineH);
+
+      // Avatar circle
+      ctx.fillStyle = msg.color || "#667eea";
+      ctx.beginPath();
+      ctx.arc(bx + avatarR + 6, my + lineH / 2, avatarR, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = "#fff";
+      ctx.font = `bold ${Math.round(avatarR * 0.95)}px sans-serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText((msg.name[0] || "?").toUpperCase(), bx + avatarR + 6, my + lineH / 2);
+
+      // Name
+      const nameX = bx + avatarR * 2 + 14;
+      ctx.font = `bold ${fontSize}px sans-serif`;
+      ctx.textAlign = "left";
+      ctx.fillStyle = msg.color || "#a78bfa";
+      ctx.fillText(msg.name, nameX, my + lineH / 2);
+      const nameW = ctx.measureText(msg.name).width;
+
+      // Message text (truncate to fit)
+      ctx.fillStyle = "rgba(255,255,255,0.88)";
+      ctx.font = `${Math.round(fontSize * 0.9)}px sans-serif`;
+      const msgX = nameX + nameW + 6;
+      const available = maxBubbleW - (msgX - bx) - 8;
+      let txt = msg.text;
+      while (txt.length > 3 && ctx.measureText(txt).width > available) {
+        txt = txt.slice(0, -4) + "…";
+      }
+      ctx.fillText(txt, msgX, my + lineH / 2);
+    });
+  }
+
+  private drawFloatChat() {
+    const { ctx, W, H, state } = this;
+    const now = Date.now();
+    const baseX = this.px(state.chatBurnPosition.x, W);
+    const baseY = this.px(state.chatBurnPosition.y, H);
+    const lifetimeSec = 5;
+    const fontSize = Math.round(H * 0.038);
+
+    for (const msg of state.chatBurnMessages) {
+      const ageSec = (now - msg.ts) / 1000;
+      if (ageSec > lifetimeSec) continue;
+
+      // Pseudo-random x spread based on name hash
+      const hash = [...msg.name].reduce((acc, c) => acc + c.charCodeAt(0), 0);
+      const spread = (hash % 11) / 10; // 0..1
+      const mx = baseX + Math.round(spread * Math.min(W * 0.4, W - baseX - fontSize * 8));
+      const my = baseY - Math.round((ageSec / lifetimeSec) * H * 0.25);
+
+      const alpha = ageSec > lifetimeSec * 0.7
+        ? 1 - (ageSec - lifetimeSec * 0.7) / (lifetimeSec * 0.3)
+        : 1;
+      if (alpha <= 0) continue;
+
+      ctx.globalAlpha = alpha;
+
+      // Shadow
+      ctx.fillStyle = "rgba(0,0,0,0.6)";
+      ctx.font = `bold ${fontSize}px sans-serif`;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      const label = `${msg.name}: ${msg.text}`;
+      const tw = ctx.measureText(label).width;
+      ctx.fillRect(mx - 4, my - fontSize * 0.7, tw + 8, fontSize * 1.4);
+
+      ctx.fillStyle = msg.color || "#a78bfa";
+      ctx.fillText(`${msg.name}:`, mx, my);
+      const nw = ctx.measureText(`${msg.name}:`).width;
+      ctx.fillStyle = "#fff";
+      ctx.fillText(` ${msg.text}`, mx + nw, my);
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  private drawSidebarChat() {
+    const { ctx, W, H, state } = this;
+    const msgs = state.chatBurnMessages.slice(-8);
+    if (!msgs.length) return;
+
+    const panelW = Math.round(W * 0.3);
+    const px2 = this.px(state.chatBurnPosition.x, W);
+    const py2 = this.px(state.chatBurnPosition.y, H);
+    const panelH = Math.min(H - py2 - 8, msgs.length * Math.round(H * 0.06) + 16);
+    const lineH = Math.round((panelH - 16) / msgs.length);
+    const fontSize = Math.round(lineH * 0.38);
+
+    ctx.fillStyle = "rgba(0,0,0,0.72)";
+    ctx.fillRect(px2, py2, panelW, panelH);
+    ctx.strokeStyle = "rgba(255,255,255,0.07)";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(px2, py2, panelW, panelH);
+
+    msgs.forEach((msg, i) => {
+      const my = py2 + 8 + i * lineH;
+      ctx.font = `bold ${fontSize}px sans-serif`;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "top";
+      ctx.fillStyle = msg.color || "#a78bfa";
+      const nameStr = msg.name + ": ";
+      ctx.fillText(nameStr, px2 + 8, my);
+      const nameW = ctx.measureText(nameStr).width;
+      ctx.fillStyle = "rgba(255,255,255,0.82)";
+      ctx.font = `${Math.round(fontSize * 0.92)}px sans-serif`;
+      const available = panelW - 16 - nameW;
+      let txt = msg.text;
+      while (txt.length > 3 && ctx.measureText(txt).width > available) {
+        txt = txt.slice(0, -4) + "…";
+      }
+      ctx.fillText(txt, px2 + 8 + nameW, my);
+    });
+  }
+
+  private drawHighlightChat() {
+    const { ctx, W, H, state } = this;
+    const msgs = state.chatBurnMessages;
+    if (!msgs.length) return;
+    const msg = msgs[msgs.length - 1];
+
+    const bw = Math.round(W * 0.55);
+    const bh = Math.round(H * 0.14);
+    const bx = this.px(state.chatBurnPosition.x, W);
+    const by = this.px(state.chatBurnPosition.y, H);
+
+    const g = ctx.createLinearGradient(bx, by, bx + bw, by + bh);
+    g.addColorStop(0, "rgba(10,10,30,0.92)");
+    g.addColorStop(1, "rgba(25,10,60,0.92)");
+    ctx.fillStyle = g;
+    ctx.fillRect(bx, by, bw, bh);
+
+    ctx.fillStyle = msg.color || "#a78bfa";
+    ctx.fillRect(bx, by, 4, bh);
+
+    const fs1 = Math.round(bh * 0.26);
+    ctx.font = `bold ${fs1}px sans-serif`;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "top";
+    ctx.fillStyle = msg.color || "#a78bfa";
+    ctx.fillText(msg.name, bx + 14, by + bh * 0.12);
+
+    const fs2 = Math.round(bh * 0.33);
+    ctx.font = `${fs2}px sans-serif`;
+    ctx.fillStyle = "#fff";
+    ctx.textBaseline = "top";
+    let txt = msg.text;
+    while (txt.length > 3 && ctx.measureText(txt).width > bw - 24) {
+      txt = txt.slice(0, -4) + "…";
+    }
+    ctx.fillText(txt, bx + 14, by + bh * 0.46);
+  }
+
+  private drawTickerChat(t: number) {
+    const { ctx, W, H, state } = this;
+    const msgs = state.chatBurnMessages.slice(-12);
+    if (!msgs.length) return;
+
+    const bh = Math.max(28, Math.round(H * 0.05));
+    const by2 = this.px(state.chatBurnPosition.y, H);
+    const y = by2 > 0 ? Math.min(H - bh, by2) : H - bh;
+
+    ctx.fillStyle = "rgba(0,0,0,0.88)";
+    ctx.fillRect(0, y, W, bh);
+
+    const badge = Math.round(W * 0.09);
+    ctx.fillStyle = "#34d399";
+    ctx.fillRect(0, y, badge, bh);
+    ctx.fillStyle = "#000";
+    ctx.font = `bold ${Math.round(bh * 0.34)}px sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("CHAT", badge / 2, y + bh / 2);
+
+    const full = msgs.map((m) => `${m.name}: ${m.text}`).join("   •   ") + "   •   ";
+    ctx.font = `${Math.round(bh * 0.32)}px sans-serif`;
+    const tw = ctx.measureText(full).width;
+    const area = W - badge - 8;
+    const speed = W * 0.07;
+    const offset = (t * speed) % (tw || 1);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(badge + 8, y, area, bh);
+    ctx.clip();
+    ctx.fillStyle = "#fff";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    for (let i = 0; i < 3; i++) {
+      ctx.fillText(full, badge + 8 - offset + i * (tw + 20), y + bh / 2);
+    }
+    ctx.restore();
   }
 
   // ─── NEWS ─────────────────────────────────────────────────────────────────
