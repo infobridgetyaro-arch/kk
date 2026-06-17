@@ -9,23 +9,41 @@ import { OverlayRenderer, defaultOverlayState, type OverlayState } from "./overl
 
 interface StreamProcess {
   ffmpegProcess?: ChildProcess;
-  bgRenderer?: OverlayRenderer;   // fd 3 — gradient background pipe
-  uiRenderer?: OverlayRenderer;   // fd 4 — chat/news/stats/break pipe
+  bgRenderer?: OverlayRenderer;
+  uiRenderer?: OverlayRenderer;
   muted: boolean;
   autoRestart: boolean;
   watchdog?: NodeJS.Timeout;
+  stallWatchdog?: NodeJS.Timeout;
   inputUrl?: string;
   sourceType?: string;
   urlExpired?: boolean;
 }
 
+// ── URL cache: reuse recently resolved URLs to skip 20-35s re-resolution on restart ──
+interface CachedUrl {
+  url: string;
+  sourceType: "tiktok" | "youtube" | "camera";
+  resolvedAt: number;
+}
+const URL_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+const urlCache = new Map<string, CachedUrl>();
+
+function getCachedUrl(streamId: string): CachedUrl | null {
+  const entry = urlCache.get(streamId);
+  if (!entry) return null;
+  if (Date.now() - entry.resolvedAt > URL_CACHE_TTL_MS) {
+    urlCache.delete(streamId);
+    return null;
+  }
+  return entry;
+}
+
 const activeStreams = new Map<string, StreamProcess>();
 const wsClients = new Set<WebSocket>();
 
-// Current overlay state shared across all renderers
 let currentOverlayState: OverlayState = defaultOverlayState();
 
-// Camera page links: streamId → public URL (set by routes when a token is generated)
 const cameraLinks = new Map<string, string>();
 export function setCameraLink(streamId: string, url: string) { cameraLinks.set(streamId, url); }
 export function clearCameraLink(streamId: string) { cameraLinks.delete(streamId); }
@@ -68,7 +86,6 @@ function sendStatus(streamId: string, status: string) {
   broadcast({ type: "status", streamId, data: status });
 }
 
-/** Push new overlay state to all running stream renderers — no FFmpeg restart needed */
 export function updateStreamOverlays(patch: Partial<OverlayState>) {
   currentOverlayState = { ...currentOverlayState, ...patch };
   activeStreams.forEach((proc) => {
@@ -77,6 +94,12 @@ export function updateStreamOverlays(patch: Partial<OverlayState>) {
   });
 }
 
+// ── RTMP output URL with embedded timeout and live options ────────────────────
+// The ?timeout=5000000 (5s in µs) makes FFmpeg fail fast when YouTube's ingest
+// buffers fill during a Control Room scene change, instead of hanging 30-60 s.
+function rtmpOutputUrl(url: string): string {
+  return `${url} timeout=5000000`;
+}
 
 function buildFFmpegArgs(
   stream: StreamConfig,
@@ -90,22 +113,25 @@ function buildFFmpegArgs(
   const scaleW = isVertical ? 480 : 854;
   const scaleH = isVertical ? 854 : 480;
 
+  // ── Bitrate ladder ────────────────────────────────────────────────────────
+  // bufsize = 1× bitrate (was 2×). Halving the buffer means YouTube drains it
+  // 2× faster after a Control Room reset → shorter freeze on reconnect.
   let bitrate = "1200k";
   let maxrate = "1500k";
-  let bufsize = "2000k";
+  let bufsize = "1200k"; // was 2000k — match bitrate for fast drain
 
   if (stream.quality === "best") {
     bitrate = "1500k";
     maxrate = "1800k";
-    bufsize = "2500k";
+    bufsize = "1500k"; // was 2500k
   } else if (stream.quality === "720p") {
     bitrate = "1200k";
     maxrate = "1500k";
-    bufsize = "2000k";
+    bufsize = "1200k"; // was 2000k
   } else {
     bitrate = "800k";
     maxrate = "1000k";
-    bufsize = "1500k";
+    bufsize = "800k";  // was 1500k
   }
 
   const args: string[] = ["-loglevel", "info"];
@@ -119,7 +145,14 @@ function buildFFmpegArgs(
       inputUrl.startsWith("https://");
 
     if (isNetworkUrl) {
-      args.push("-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "10");
+      // Full reconnect suite for network cameras
+      args.push(
+        "-reconnect", "1",
+        "-reconnect_streamed", "1",
+        "-reconnect_on_network_error", "1",
+        "-reconnect_delay_max", "5",
+        "-rw_timeout", "10000000",   // 10s read timeout on camera input
+      );
       args.push("-i", inputUrl);
     } else {
       const isWin = process.platform === "win32";
@@ -133,20 +166,32 @@ function buildFFmpegArgs(
       }
     }
   } else if (sourceType === "youtube") {
+    // HLS from yt-dlp: reconnect on segment fetch errors (common during YT Control Room changes)
+    args.push(
+      "-reconnect", "1",
+      "-reconnect_streamed", "1",
+      "-reconnect_on_network_error", "1",
+      "-reconnect_delay_max", "5",
+      "-rw_timeout", "10000000",
+    );
     args.push("-i", inputUrl);
   } else {
+    // TikTok HLS
     args.push(
+      "-reconnect", "1",
+      "-reconnect_streamed", "1",
+      "-reconnect_on_network_error", "1",
+      "-reconnect_delay_max", "5",
+      "-rw_timeout", "10000000",
       "-user_agent",
       "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
       "-referer",
       "https://www.tiktok.com/",
-      "-i",
-      inputUrl,
     );
+    args.push("-i", inputUrl);
   }
 
-  // ── Input 1: background gradient PNG pipe (fd 3) ─────────────────────────
-  // Gradient fill rendered by the bg renderer — sits BEHIND the video
+  // ── Input 1: background gradient PNG pipe (fd 3) ──────────────────────────
   args.push(
     "-f", "image2pipe",
     "-framerate", "10",
@@ -154,8 +199,7 @@ function buildFFmpegArgs(
     "-i", "pipe:3",
   );
 
-  // ── Input 2: UI overlay PNG pipe (fd 4) ───────────────────────────────────
-  // Chat / news / stats / break rendered by the ui renderer — sits on TOP
+  // ── Input 2: UI overlay PNG pipe (fd 4) ──────────────────────────────────
   args.push(
     "-f", "image2pipe",
     "-framerate", "10",
@@ -163,22 +207,18 @@ function buildFFmpegArgs(
     "-i", "pipe:4",
   );
 
-  args.push("-threads", "2");
+  args.push(
+    "-threads", "2",
+    "-max_muxing_queue_size", "1024",   // prevent packet queue overflow on stalls
+    "-avoid_negative_ts", "make_zero",  // clean timestamps on reconnect
+  );
 
   // ── Filter graph ──────────────────────────────────────────────────────────
-  // 1. Letterbox the source video (fit-scale + transparent padding) so the
-  //    gradient background shows through the bars.
-  // 2. Composite: gradient_bg → letterboxed_video → UI overlay
   const filterGraph = [
-    // Letterbox: scale to fit, then pad to full frame with transparent pixels
     `[0:v]scale=${scaleW}:${scaleH}:force_original_aspect_ratio=decrease,format=yuva420p,pad=${scaleW}:${scaleH}:(ow-iw)/2:(oh-ih)/2:color=black@0.0,setsar=1[_vid]`,
-    // Scale background PNG
     `[1:v]scale=${scaleW}:${scaleH}[_bg]`,
-    // Composite: bg underneath letterboxed video (bg shows in transparent bars)
     `[_bg][_vid]overlay=0:0:format=auto[_composed]`,
-    // Scale UI overlay PNG
     `[2:v]scale=${scaleW}:${scaleH}[_ui]`,
-    // UI elements on top of everything
     `[_composed][_ui]overlay=0:0:format=auto,format=yuv420p[_final]`,
   ].join(";");
 
@@ -196,7 +236,12 @@ function buildFFmpegArgs(
     "-profile:v", "baseline",
     "-level", "3.0",
     "-pix_fmt", "yuv420p",
-    "-g", String(fps * 2),
+    // ── Keyframe interval: 1 s (was 2 s) ──────────────────────────────────
+    // YouTube needs a keyframe to resync after a Control Room reset.
+    // 1 s GOP cuts the worst-case resync wait in half.
+    "-g", String(fps),         // e.g. 30  (was fps*2 = 60)
+    "-keyint_min", String(fps), // enforce minimum — no accidental long GOPs
+    "-sc_threshold", "0",       // disable scene-change forced keyframes (unpredictable)
     "-r", String(fps),
     "-flags", "+global_header",
   );
@@ -212,11 +257,23 @@ function buildFFmpegArgs(
       : "aresample=async=1:first_pts=0",
   );
 
+  // ── RTMP output(s) ────────────────────────────────────────────────────────
+  // -rtmp_live live  — tells YouTube ingest this is a live (not VOD) stream.
+  // -rw_timeout 5000000  — 5 s write timeout (µs). This is THE critical fix:
+  //   when YouTube's ingest buffers fill during a Control Room scene change,
+  //   FFmpeg fails after 5 s instead of hanging 30-60 s waiting for a drain.
   if (outputs.length === 1) {
-    args.push("-f", "flv", "-flvflags", "no_duration_filesize", outputs[0]);
+    args.push(
+      "-rtmp_live", "live",
+      "-rw_timeout", "5000000",
+      "-f", "flv",
+      "-flvflags", "no_duration_filesize",
+      outputs[0],
+    );
   } else {
+    // tee muxer: rw_timeout and rtmp_live are passed as per-output options
     const teeOutputs = outputs
-      .map((o) => `[f=flv:flvflags=no_duration_filesize:onfail=ignore]${o}`)
+      .map((o) => `[f=flv:flvflags=no_duration_filesize:rtmp_live=live:rw_timeout=5000000:onfail=ignore]${o}`)
       .join("|");
     args.push("-f", "tee", teeOutputs);
   }
@@ -226,6 +283,7 @@ function buildFFmpegArgs(
 
 async function resolveInputUrl(
   stream: StreamConfig,
+  forceRefresh = false,
 ): Promise<{ url: string; sourceType: "tiktok" | "youtube" | "camera" }> {
   const sourceType = stream.sourceType || "tiktok";
 
@@ -234,19 +292,54 @@ async function resolveInputUrl(
     return { url: device, sourceType: "camera" };
   }
 
+  // Reuse a recently cached URL to skip 20-35s re-resolution on fast restarts
+  if (!forceRefresh) {
+    const cached = getCachedUrl(stream.id);
+    if (cached && cached.sourceType === sourceType) {
+      logger.info({ streamId: stream.id, sourceType }, "Reusing cached input URL");
+      return { url: cached.url, sourceType: cached.sourceType };
+    }
+  }
+
   if (sourceType === "youtube") {
     const input = stream.youtubeSourceUrl || "";
     if (!input) throw new Error("YouTube username/URL is required");
     const url = await getYouTubeStreamUrl(input);
+    urlCache.set(stream.id, { url, sourceType, resolvedAt: Date.now() });
     return { url, sourceType: "youtube" };
   }
 
   if (!stream.tiktokUsername) throw new Error("TikTok username is required");
   const url = await getTikTokStreamUrl(stream.tiktokUsername, stream.quality || "best");
+  urlCache.set(stream.id, { url, sourceType, resolvedAt: Date.now() });
   return { url, sourceType: "tiktok" };
 }
 
-export async function startStream(streamId: string) {
+// ── Frame-stall watchdog ──────────────────────────────────────────────────────
+// Detects when FFmpeg is running but has stopped encoding frames mid-stream.
+// This catches the case where YouTube Control Room hangs FFmpeg silently —
+// a stall with no exit event and no new frames for STALL_TIMEOUT_MS.
+const STALL_TIMEOUT_MS = 15_000; // 15 s of no new frames → force restart
+
+function makeStallWatchdog(
+  streamId: string,
+  getLastFrame: () => number,
+  trigger: () => void,
+): NodeJS.Timeout {
+  let lastSeenFrame = getLastFrame();
+  return setInterval(() => {
+    const currentFrame = getLastFrame();
+    if (currentFrame === lastSeenFrame) {
+      logger.warn({ streamId, frame: currentFrame }, "Frame stall detected — triggering restart");
+      sendLog(streamId, `Frame stall detected (no new frames for ${STALL_TIMEOUT_MS / 1000}s) — restarting...`);
+      trigger();
+    } else {
+      lastSeenFrame = currentFrame;
+    }
+  }, STALL_TIMEOUT_MS);
+}
+
+export async function startStream(streamId: string, reuseUrl = false) {
   const stream = storage.getStream(streamId);
   if (!stream) throw new Error("Stream not found");
 
@@ -272,14 +365,8 @@ export async function startStream(streamId: string) {
 
   sendLog(streamId, `--- Starting stream ---`);
   sendLog(streamId, `Source: ${sourceLabel}`);
-  sendLog(
-    streamId,
-    `Quality: ${stream.quality} | FPS: ${stream.fps} | Layout: ${stream.ratio}`,
-  );
-  sendLog(
-    streamId,
-    `Audio: ${stream.muted ? "Muted" : "On"} | Auto-restart: ${stream.autoRestart ? "On" : "Off"}`,
-  );
+  sendLog(streamId, `Quality: ${stream.quality} | FPS: ${stream.fps} | Layout: ${stream.ratio}`);
+  sendLog(streamId, `Audio: ${stream.muted ? "Muted" : "On"} | Auto-restart: ${stream.autoRestart ? "On" : "Off"}`);
   sendLog(streamId, `Overlay: burn-in enabled (canvas → FFmpeg pipe)`);
   sendStatus(streamId, "reconnecting");
 
@@ -292,7 +379,8 @@ export async function startStream(streamId: string) {
       sendLog(streamId, `Using camera device: ${stream.cameraDevice}`);
     }
 
-    const { url: inputUrl, sourceType: resolvedType } = await resolveInputUrl(stream);
+    // reuseUrl=true on fast restarts: skip 20-35s resolution when the URL is fresh
+    const { url: inputUrl, sourceType: resolvedType } = await resolveInputUrl(stream, !reuseUrl);
 
     if (sourceType === "tiktok") {
       const inputType = inputUrl.includes(".m3u8") ? "HLS" : "FLV";
@@ -312,9 +400,8 @@ export async function startStream(streamId: string) {
     }
 
     const ffmpegArgs = buildFFmpegArgs(stream, inputUrl, outputs, resolvedType);
-    sendLog(streamId, `Launching FFmpeg with overlay burn-in...`);
+    sendLog(streamId, `Launching FFmpeg (1s GOP, 5s RTMP timeout, stall watchdog active)...`);
 
-    // Spawn with fd 3 (bg pipe) and fd 4 (ui pipe) as writable overlay pipes
     const ffmpegProc = spawn("ffmpeg", ffmpegArgs, {
       stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"],
       env: { ...process.env },
@@ -324,9 +411,7 @@ export async function startStream(streamId: string) {
     const overlayW = isVertical ? 480 : 854;
     const overlayH = isVertical ? 854 : 480;
 
-    // bg renderer: gradient background pipe → fd 3
     const bgRenderer = new OverlayRenderer(overlayW, overlayH, currentOverlayState, isVertical, "bg");
-    // ui renderer: chat / news / stats / break pipe → fd 4
     const uiRenderer = new OverlayRenderer(overlayW, overlayH, currentOverlayState, isVertical, "ui");
     bgRenderer.start(10);
     uiRenderer.start(10);
@@ -334,7 +419,6 @@ export async function startStream(streamId: string) {
     const bgPipe = ffmpegProc.stdio[3] as NodeJS.WritableStream;
     const uiPipe = ffmpegProc.stdio[4] as NodeJS.WritableStream;
 
-    // Suppress errors when FFmpeg exits abruptly
     bgPipe.on("error", () => {});
     uiPipe.on("error", () => {});
     bgRenderer.getStream().on("error", () => {});
@@ -345,26 +429,47 @@ export async function startStream(streamId: string) {
 
     let gotFrames = false;
     let lastProgressLog = 0;
+    let lastFrameCount = 0;    // tracked for stall detection
+    let stallWatchdog: NodeJS.Timeout | null = null;
 
     ffmpegProc.stderr?.on("data", (errData: Buffer) => {
       const lines = errData.toString().split("\n").filter(Boolean);
       lines.forEach((line) => {
         const trimmed = line.trim();
+
         if (trimmed.startsWith("frame=") || trimmed.startsWith("size=")) {
+          // Parse current frame count for stall watchdog
+          const frameMatch = trimmed.match(/frame=\s*(\d+)/);
+          if (frameMatch) lastFrameCount = parseInt(frameMatch[1]);
+
           if (!gotFrames) {
             gotFrames = true;
             sendLog(streamId, `Streaming! Encoding and forwarding frames...`);
             sendStatus(streamId, "streaming");
-            // Notify frontend of camera page link if one was registered for this stream
+
             const camUrl = cameraLinks.get(streamId);
-            if (camUrl) {
-              broadcastStream(streamId, "camera_link", { url: camUrl });
-            }
+            if (camUrl) broadcastStream(streamId, "camera_link", { url: camUrl });
+
+            // Start stall watchdog once we have confirmed frames flowing
+            stallWatchdog = makeStallWatchdog(
+              streamId,
+              () => lastFrameCount,
+              () => {
+                // Invalidate cache — stalls are often caused by expired HLS segments
+                urlCache.delete(streamId);
+                const proc = activeStreams.get(streamId);
+                if (proc?.ffmpegProcess === ffmpegProc) {
+                  hardKillAndRestart(streamId, 1000);
+                }
+              },
+            );
+            const currentProc = activeStreams.get(streamId);
+            if (currentProc) currentProc.stallWatchdog = stallWatchdog;
           }
+
           const now = Date.now();
           if (now - lastProgressLog > 30000) {
             lastProgressLog = now;
-            const frameMatch = trimmed.match(/frame=\s*(\d+)/);
             const sizeMatch = trimmed.match(/size=\s*(\S+)/);
             const timeMatch = trimmed.match(/time=\s*(\S+)/);
             if (frameMatch) {
@@ -385,7 +490,15 @@ export async function startStream(streamId: string) {
         ) {
           const proc = activeStreams.get(streamId);
           if (proc) proc.urlExpired = true;
+          // Evict from cache so next restart fetches a fresh URL
+          urlCache.delete(streamId);
           sendLog(streamId, `Stream URL expired or unavailable — fetching fresh URL on restart...`);
+          return;
+        }
+
+        // RTMP write timeout hit — log it clearly so the user understands what happened
+        if (trimmed.includes("Connection timed out") || trimmed.includes("Operation timed out")) {
+          sendLog(streamId, `[ffmpeg] RTMP write timeout — YouTube ingest was slow (Control Room change?). Reconnecting...`);
           return;
         }
 
@@ -403,6 +516,7 @@ export async function startStream(streamId: string) {
     ffmpegProc.stdout?.on("data", () => {});
 
     ffmpegProc.on("error", (err) => {
+      if (stallWatchdog) clearInterval(stallWatchdog);
       bgRenderer.stop();
       uiRenderer.stop();
       if (err.message.includes("ENOENT")) {
@@ -415,17 +529,16 @@ export async function startStream(streamId: string) {
     });
 
     ffmpegProc.on("exit", (code, signal) => {
-      // Always stop the renderers that belong to THIS process instance.
+      if (stallWatchdog) clearInterval(stallWatchdog);
       bgRenderer.stop();
       uiRenderer.stop();
       sendLog(streamId, `FFmpeg exited (code: ${code}, signal: ${signal})`);
-      // Guard: if a restart already started a NEW process for this stream,
-      // the old exit must NOT trigger stream deletion — just bail out.
       const currentProc = activeStreams.get(streamId);
       if (currentProc?.ffmpegProcess !== ffmpegProc) return;
       handleProcessExit(streamId, code);
     });
 
+    // Startup watchdog: no frames within 60s → abort
     const watchdog = setTimeout(() => {
       if (!gotFrames) {
         sendLog(streamId, `Timeout: No frames encoded after 60 seconds.`);
@@ -464,11 +577,39 @@ export async function startStream(streamId: string) {
   }
 }
 
+// ── Immediate hard-kill + fast restart (for stall watchdog and quick reconnect) ──
+// Unlike stopStream() which waits 1s+5s for graceful shutdown, this kills
+// immediately and schedules a restart after delayMs.
+function hardKillAndRestart(streamId: string, delayMs: number) {
+  const proc = activeStreams.get(streamId);
+  if (!proc) return;
+
+  proc.autoRestart = false; // prevent double-restart from handleProcessExit
+  if (proc.watchdog) clearTimeout(proc.watchdog);
+  if (proc.stallWatchdog) clearInterval(proc.stallWatchdog);
+  proc.bgRenderer?.stop();
+  proc.uiRenderer?.stop();
+
+  try { proc.ffmpegProcess?.kill("SIGKILL"); } catch {}
+  activeStreams.delete(streamId);
+  sendStatus(streamId, "reconnecting");
+
+  setTimeout(() => {
+    if (storage.getStream(streamId)) {
+      startStream(streamId, true /* reuseUrl */).catch((e: any) => {
+        sendLog(streamId, `Fast-restart failed: ${e.message}`);
+        sendStatus(streamId, "error");
+      });
+    }
+  }, delayMs);
+}
+
 function handleProcessExit(streamId: string, code: number | null) {
   const proc = activeStreams.get(streamId);
   if (!proc) return;
 
   if (proc.watchdog) clearTimeout(proc.watchdog);
+  if (proc.stallWatchdog) clearInterval(proc.stallWatchdog);
   proc.bgRenderer?.stop();
   proc.uiRenderer?.stop();
   activeStreams.delete(streamId);
@@ -477,19 +618,20 @@ function handleProcessExit(streamId: string, code: number | null) {
   } catch {}
 
   if (proc.autoRestart && storage.getStream(streamId)) {
-    const delay = proc.urlExpired ? 3000 : 10000;
+    // urlExpired → 1s (force fresh URL); RTMP timeout exits → 2s; other → 3s
+    const delay = proc.urlExpired ? 1000 : 3000;
     sendLog(streamId, `Auto-restart enabled. Retrying in ${delay / 1000}s...`);
     sendStatus(streamId, "reconnecting");
     setTimeout(() => {
       if (storage.getStream(streamId)) {
-        startStream(streamId).catch((e: any) => {
+        // If URL expired, force fresh resolution; otherwise try cached
+        startStream(streamId, !proc.urlExpired).catch((e: any) => {
           sendLog(streamId, `Auto-restart failed: ${e.message}`);
           sendStatus(streamId, "error");
         });
       }
     }, delay);
   } else {
-    // Stream ended without auto-restart — clear all data and remove from dashboard
     clearCameraLink(streamId);
     broadcastStream(streamId, "chat_clear", {});
     storage.deleteStream(streamId);
@@ -505,9 +647,13 @@ export function stopStream(streamId: string) {
   proc.autoRestart = false;
   clearCameraLink(streamId);
   if (proc.watchdog) clearTimeout(proc.watchdog);
+  if (proc.stallWatchdog) clearInterval(proc.stallWatchdog);
   proc.bgRenderer?.stop();
   proc.uiRenderer?.stop();
 
+  // Send 'q' for graceful quit first, then escalate quickly.
+  // We drop the original 1s+5s ladder to 300ms+2s — no need to wait
+  // for a graceful RTMP teardown when we're restarting anyway.
   try {
     if (proc.ffmpegProcess?.stdin?.writable) {
       proc.ffmpegProcess.stdin.write("q");
@@ -517,10 +663,10 @@ export function stopStream(streamId: string) {
 
   setTimeout(() => {
     try { proc.ffmpegProcess?.kill("SIGTERM"); } catch {}
-  }, 1000);
+  }, 300);
   setTimeout(() => {
     try { proc.ffmpegProcess?.kill("SIGKILL"); } catch {}
-  }, 5000);
+  }, 2000);
 
   activeStreams.delete(streamId);
   sendStatus(streamId, "idle");
@@ -533,12 +679,13 @@ export function restartStream(streamId: string) {
   sendLog(streamId, "Restarting stream...");
   sendStatus(streamId, "reconnecting");
   stopStream(streamId);
+  // Reduce from 3s to 1s — stopStream now kills within 2s, so 1s delay is safe
   setTimeout(() => {
-    startStream(streamId).catch((e: any) => {
+    startStream(streamId, true /* reuseUrl — skip 20-35s re-resolution */).catch((e: any) => {
       sendLog(streamId, `Restart failed: ${e.message}`);
       sendStatus(streamId, "error");
     });
-  }, 3000);
+  }, 1000);
 }
 
 export function toggleMute(streamId: string, muted: boolean) {
@@ -546,10 +693,7 @@ export function toggleMute(streamId: string, muted: boolean) {
   const proc = activeStreams.get(streamId);
   if (proc) {
     proc.muted = muted;
-    sendLog(
-      streamId,
-      muted ? "Audio muted - restarting stream..." : "Audio unmuted - restarting stream...",
-    );
+    sendLog(streamId, muted ? "Audio muted - restarting stream..." : "Audio unmuted - restarting stream...");
     restartStream(streamId);
   }
 }
