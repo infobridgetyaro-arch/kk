@@ -24,6 +24,10 @@ const statsCache = new Map<string, ChannelStats>();
 const chatPageTokens = new Map<string, string | null>();
 let pollingInterval: NodeJS.Timeout | null = null;
 let chatInterval: NodeJS.Timeout | null = null;
+let statsPolling = false;
+let chatPolling = false;
+
+const FETCH_TIMEOUT_MS = 8000;
 
 function formatCount(num: number): string {
   if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(1)}M`;
@@ -43,7 +47,8 @@ async function fetchChannelStats(channelId: string): Promise<ChannelStats> {
 
   try {
     const chanRes = await fetch(
-      `https://www.googleapis.com/youtube/v3/channels?part=statistics&id=${encodeURIComponent(channelId)}&key=${apiKey}`
+      `https://www.googleapis.com/youtube/v3/channels?part=statistics&id=${encodeURIComponent(channelId)}&key=${apiKey}`,
+      { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) }
     );
     if (chanRes.ok) {
       const data = await chanRes.json() as any;
@@ -56,14 +61,16 @@ async function fetchChannelStats(channelId: string): Promise<ChannelStats> {
 
   try {
     const searchRes = await fetch(
-      `https://www.googleapis.com/youtube/v3/search?part=id&channelId=${encodeURIComponent(channelId)}&eventType=live&type=video&key=${apiKey}`
+      `https://www.googleapis.com/youtube/v3/search?part=id&channelId=${encodeURIComponent(channelId)}&eventType=live&type=video&key=${apiKey}`,
+      { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) }
     );
     if (searchRes.ok) {
       const searchData = await searchRes.json() as any;
       const videoId = searchData.items?.[0]?.id?.videoId ?? null;
       if (videoId) {
         const vidRes = await fetch(
-          `https://www.googleapis.com/youtube/v3/videos?part=liveStreamingDetails&id=${encodeURIComponent(videoId)}&key=${apiKey}`
+          `https://www.googleapis.com/youtube/v3/videos?part=liveStreamingDetails&id=${encodeURIComponent(videoId)}&key=${apiKey}`,
+          { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) }
         );
         if (vidRes.ok) {
           const vidData = await vidRes.json() as any;
@@ -102,7 +109,7 @@ export async function fetchLiveChat(streamId: string, chatId: string): Promise<C
   if (pageToken) url.searchParams.set("pageToken", pageToken);
 
   try {
-    const res = await fetch(url.toString());
+    const res = await fetch(url.toString(), { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
     if (!res.ok) return [];
     const data = await res.json() as any;
 
@@ -143,30 +150,35 @@ export function startLiveCountPolling() {
   if (pollingInterval) return;
 
   const poll = async () => {
-    const streams = storage.getStreams();
-    const seen = new Set<string>();
+    if (statsPolling) return;
+    statsPolling = true;
+    try {
+      const streams = storage.getStreams();
+      const seen = new Set<string>();
 
-    for (const stream of streams) {
-      if (!stream.youtubeChannelId || seen.has(stream.youtubeChannelId)) continue;
-      seen.add(stream.youtubeChannelId);
+      for (const stream of streams) {
+        if (!stream.youtubeChannelId || seen.has(stream.youtubeChannelId)) continue;
+        seen.add(stream.youtubeChannelId);
 
-      try {
-        const stats = await fetchChannelStats(stream.youtubeChannelId);
-        const streamsForChannel = storage.getStreams().filter(
-          (s) => s.youtubeChannelId === stream.youtubeChannelId
-        );
-        for (const s of streamsForChannel) {
-          broadcastStream(s.id, "stats", {
-            subs: stats.subs,
-            viewers: stats.viewers,
-            hasChat: !!stats.liveChatId,
-          });
+        try {
+          const stats = await fetchChannelStats(stream.youtubeChannelId);
+          const streamsForChannel = storage.getStreams().filter(
+            (s) => s.youtubeChannelId === stream.youtubeChannelId
+          );
+          for (const s of streamsForChannel) {
+            broadcastStream(s.id, "stats", {
+              subs: stats.subs,
+              viewers: stats.viewers,
+              hasChat: !!stats.liveChatId,
+            });
+          }
+          updateStreamOverlays({ subs: stats.subs, viewers: stats.viewers });
+        } catch (e) {
+          logger.warn({ channelId: stream.youtubeChannelId, err: e }, "Stats poll error");
         }
-        // Push live subs/viewers into FFmpeg overlay renderer
-        updateStreamOverlays({ subs: stats.subs, viewers: stats.viewers });
-      } catch (e) {
-        logger.warn({ channelId: stream.youtubeChannelId, err: e }, "Stats poll error");
       }
+    } finally {
+      statsPolling = false;
     }
   };
 
@@ -174,33 +186,38 @@ export function startLiveCountPolling() {
   pollingInterval = setInterval(poll, 60_000);
 
   const pollChat = async () => {
-    const streams = storage.getStreams();
-    for (const stream of streams) {
-      if (!stream.youtubeChannelId) continue;
-      const chatId = statsCache.get(stream.youtubeChannelId)?.liveChatId;
-      if (!chatId) continue;
+    if (chatPolling) return;
+    chatPolling = true;
+    try {
+      const streams = storage.getStreams();
+      for (const stream of streams) {
+        if (!stream.youtubeChannelId) continue;
+        const chatId = statsCache.get(stream.youtubeChannelId)?.liveChatId;
+        if (!chatId) continue;
 
-      try {
-        const messages = await fetchLiveChat(stream.id, chatId);
-        if (messages.length > 0) {
-          broadcastStream(stream.id, "chat", messages);
-          // Push chat messages into FFmpeg overlay renderer
-          updateStreamOverlays({
-            chatBurnMessages: messages.slice(-10).map((m) => ({
-              name: m.authorName,
-              text: m.text,
-              color: m.isModerator ? "#34d399" : m.isMember ? "#a78bfa" : undefined,
-              ts: new Date(m.publishedAt).getTime(),
-            })),
-          });
+        try {
+          const messages = await fetchLiveChat(stream.id, chatId);
+          if (messages.length > 0) {
+            broadcastStream(stream.id, "chat", messages);
+            updateStreamOverlays({
+              chatBurnMessages: messages.slice(-10).map((m) => ({
+                name: m.authorName,
+                text: m.text,
+                color: m.isModerator ? "#34d399" : m.isMember ? "#a78bfa" : undefined,
+                ts: new Date(m.publishedAt).getTime(),
+              })),
+            });
+          }
+        } catch (e) {
+          logger.warn({ streamId: stream.id, err: e }, "Chat poll error");
         }
-      } catch (e) {
-        logger.warn({ streamId: stream.id, err: e }, "Chat poll error");
       }
+    } finally {
+      chatPolling = false;
     }
   };
 
-  chatInterval = setInterval(pollChat, 5_000);
+  chatInterval = setInterval(pollChat, 15_000);
 }
 
 export function stopLiveCountPolling() {

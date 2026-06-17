@@ -75,47 +75,6 @@ export function updateStreamOverlays(patch: Partial<OverlayState>) {
   });
 }
 
-function buildAnimatedGradient(W: number, H: number, fps: number): string {
-  const parts: string[] = [];
-  parts.push(`color=c=0x040010:s=${W}x${H}:r=${fps}`);
-
-  const p1x  = -Math.round(W * 0.12);
-  const p1y  = -Math.round(H * 0.12);
-  const p1w  =  Math.round(W * 0.68);
-  const p1h  =  Math.round(H * 0.68);
-  const p1dx =  Math.round(W * 0.10);
-  const p1dy =  Math.round(H * 0.09);
-  parts.push(`drawbox=x='${p1x}+${p1dx}*sin(t*0.30)':y='${p1y}+${p1dy}*sin(t*0.25+0.5)':w=${p1w}:h=${p1h}:color=0x6d28d9@0.55:thickness=fill`);
-
-  const p2x  =  Math.round(W * 0.42);
-  const p2y  =  Math.round(H * 0.42);
-  const p2w  =  Math.round(W * 0.72);
-  const p2h  =  Math.round(H * 0.72);
-  const p2dx =  Math.round(W * 0.08);
-  const p2dy =  Math.round(H * 0.07);
-  parts.push(`drawbox=x='${p2x}+${p2dx}*cos(t*0.22)':y='${p2y}+${p2dy}*sin(t*0.28+1.2)':w=${p2w}:h=${p2h}:color=0x0891b2@0.45:thickness=fill`);
-
-  const p3x  =  Math.round(W * 0.26);
-  const p3y  =  Math.round(H * 0.22);
-  const p3w  =  Math.round(W * 0.48);
-  const p3h  =  Math.round(H * 0.56);
-  const p3dx =  Math.round(W * 0.06);
-  const p3dy =  Math.round(H * 0.06);
-  parts.push(`drawbox=x='${p3x}+${p3dx}*sin(t*0.35+1.0)':y='${p3y}+${p3dy}*cos(t*0.32)':w=${p3w}:h=${p3h}:color=0xc8149e@0.50:thickness=fill`);
-
-  const p4x  =  Math.round(W * 0.44);
-  const p4y  = -Math.round(H * 0.08);
-  const p4w  =  Math.round(W * 0.65);
-  const p4h  =  Math.round(H * 0.55);
-  const p4dx =  Math.round(W * 0.07);
-  const p4dy =  Math.round(H * 0.06);
-  parts.push(`drawbox=x='${p4x}+${p4dx}*sin(t*0.18+2.0)':y='${p4y}+${p4dy}*cos(t*0.20+0.8)':w=${p4w}:h=${p4h}:color=0x3c00c8@0.40:thickness=fill`);
-
-  parts.push(`gblur=sigma=60:steps=2`);
-  parts.push(`format=yuv420p`);
-
-  return parts.join(",");
-}
 
 function buildFFmpegArgs(
   stream: StreamConfig,
@@ -195,16 +154,13 @@ function buildFFmpegArgs(
 
   args.push("-threads", "2");
 
-  // ── Filter graph: gradient bg + scale source + composite overlay ──────────
-  const scaleExpr = isVertical
-    ? `scale=${scaleW}:trunc(${scaleW}*ih/iw/2)*2,setsar=1`
-    : `scale=trunc(${scaleH}*iw/ih/2)*2:${scaleH},setsar=1`;
+  // ── Filter graph: crop-fill source + composite overlay ───────────────────
+  // Scale to fill the frame, then centre-crop to exact dimensions so the
+  // overlay canvas always covers 100% of the video area.
+  const scaleAndCrop = `scale=${scaleW}:${scaleH}:force_original_aspect_ratio=increase,crop=${scaleW}:${scaleH},setsar=1`;
 
   const filterGraph = [
-    `${buildAnimatedGradient(scaleW, scaleH, fps)}[_bg]`,
-    `[0:v]${scaleExpr}[_fg]`,
-    `[_bg][_fg]overlay=(W-w)/2:(H-h)/2[_vout]`,
-    // Composite the overlay layer (PNG pipe input) on top
+    `[0:v]${scaleAndCrop}[_vout]`,
     `[1:v]scale=${scaleW}:${scaleH}[_ov]`,
     `[_vout][_ov]overlay=0:0:format=auto[_final]`,
   ].join(";");
@@ -431,8 +387,13 @@ export async function startStream(streamId: string) {
     });
 
     ffmpegProc.on("exit", (code, signal) => {
+      // Always stop the renderer that belongs to THIS process instance.
       renderer.stop();
       sendLog(streamId, `FFmpeg exited (code: ${code}, signal: ${signal})`);
+      // Guard: if a restart already started a NEW process for this stream,
+      // the old exit must NOT trigger stream deletion — just bail out.
+      const currentProc = activeStreams.get(streamId);
+      if (currentProc?.ffmpegProcess !== ffmpegProc) return;
       handleProcessExit(streamId, code);
     });
 

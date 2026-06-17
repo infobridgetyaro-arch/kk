@@ -18,7 +18,7 @@ import {
 } from "./stream-manager";
 import { getTikTokStreamUrl } from "./tiktok-extractor";
 import { startLiveCountPolling, stopLiveCountPolling, getLiveChatId, fetchLiveChat } from "./youtube-counter";
-import type { OverlayPosition, ChatBurnMessage } from "./overlay-renderer";
+import type { OverlayPosition } from "./overlay-renderer";
 
 interface BroadcastState {
   newsActive: boolean;
@@ -441,32 +441,6 @@ export async function registerBintunetRoutes(
       ws.send(JSON.stringify({ type: "broadcast", streamId: null, data: broadcastState }));
     }
   });
-
-  // Feed live chat messages into overlay renderers every 6 s
-  const chatFeedTimer = setInterval(async () => {
-    if (!broadcastState.chatBurnActive) return;
-    const streams = storage.getStreams().filter((s) => s.status === "streaming");
-    const allMsgs: ChatBurnMessage[] = [];
-    for (const s of streams) {
-      const chatId = getLiveChatId(s.id);
-      if (!chatId) continue;
-      try {
-        const msgs = (await fetchLiveChat(s.id, chatId)) as any[];
-        for (const m of msgs.slice(-10)) {
-          allMsgs.push({
-            name: m.authorName || "Viewer",
-            text: m.text || "",
-            color: m.isModerator ? "#34d399" : m.isMember ? "#a78bfa" : undefined,
-            ts: m.publishedAt ? new Date(m.publishedAt).getTime() : Date.now(),
-          });
-        }
-      } catch {}
-    }
-    if (allMsgs.length > 0) {
-      updateStreamOverlays({ chatBurnMessages: allMsgs.slice(-10) });
-    }
-  }, 5000);
-  httpServer.on("close", () => clearInterval(chatFeedTimer));
 
   startLiveCountPolling();
   httpServer.on("close", stopLiveCountPolling);
