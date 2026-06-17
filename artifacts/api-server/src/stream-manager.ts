@@ -9,7 +9,8 @@ import { OverlayRenderer, defaultOverlayState, type OverlayState } from "./overl
 
 interface StreamProcess {
   ffmpegProcess?: ChildProcess;
-  renderer?: OverlayRenderer;
+  bgRenderer?: OverlayRenderer;   // fd 3 — gradient background pipe
+  uiRenderer?: OverlayRenderer;   // fd 4 — chat/news/stats/break pipe
   muted: boolean;
   autoRestart: boolean;
   watchdog?: NodeJS.Timeout;
@@ -71,7 +72,8 @@ function sendStatus(streamId: string, status: string) {
 export function updateStreamOverlays(patch: Partial<OverlayState>) {
   currentOverlayState = { ...currentOverlayState, ...patch };
   activeStreams.forEach((proc) => {
-    proc.renderer?.updateState(currentOverlayState);
+    proc.bgRenderer?.updateState(currentOverlayState);
+    proc.uiRenderer?.updateState(currentOverlayState);
   });
 }
 
@@ -143,8 +145,8 @@ function buildFFmpegArgs(
     );
   }
 
-  // ── Input 1: overlay PNG pipe ─────────────────────────────────────────────
-  // Canvas renders overlay frames as PNGs at 10fps → piped via fd 3
+  // ── Input 1: background gradient PNG pipe (fd 3) ─────────────────────────
+  // Gradient fill rendered by the bg renderer — sits BEHIND the video
   args.push(
     "-f", "image2pipe",
     "-framerate", "10",
@@ -152,17 +154,32 @@ function buildFFmpegArgs(
     "-i", "pipe:3",
   );
 
+  // ── Input 2: UI overlay PNG pipe (fd 4) ───────────────────────────────────
+  // Chat / news / stats / break rendered by the ui renderer — sits on TOP
+  args.push(
+    "-f", "image2pipe",
+    "-framerate", "10",
+    "-vcodec", "png",
+    "-i", "pipe:4",
+  );
+
   args.push("-threads", "2");
 
-  // ── Filter graph: crop-fill source + composite overlay ───────────────────
-  // Scale to fill the frame, then centre-crop to exact dimensions so the
-  // overlay canvas always covers 100% of the video area.
-  const scaleAndCrop = `scale=${scaleW}:${scaleH}:force_original_aspect_ratio=increase,crop=${scaleW}:${scaleH},setsar=1`;
-
+  // ── Filter graph ──────────────────────────────────────────────────────────
+  // 1. Letterbox the source video (fit-scale + transparent padding) so the
+  //    gradient background shows through the bars.
+  // 2. Composite: gradient_bg → letterboxed_video → UI overlay
   const filterGraph = [
-    `[0:v]${scaleAndCrop}[_vout]`,
-    `[1:v]scale=${scaleW}:${scaleH}[_ov]`,
-    `[_vout][_ov]overlay=0:0:format=auto[_final]`,
+    // Letterbox: scale to fit, then pad to full frame with transparent pixels
+    `[0:v]scale=${scaleW}:${scaleH}:force_original_aspect_ratio=decrease,format=yuva420p,pad=${scaleW}:${scaleH}:(ow-iw)/2:(oh-ih)/2:color=black@0.0,setsar=1[_vid]`,
+    // Scale background PNG
+    `[1:v]scale=${scaleW}:${scaleH}[_bg]`,
+    // Composite: bg underneath letterboxed video (bg shows in transparent bars)
+    `[_bg][_vid]overlay=0:0:format=auto[_composed]`,
+    // Scale UI overlay PNG
+    `[2:v]scale=${scaleW}:${scaleH}[_ui]`,
+    // UI elements on top of everything
+    `[_composed][_ui]overlay=0:0:format=auto,format=yuv420p[_final]`,
   ].join(";");
 
   args.push("-filter_complex", filterGraph);
@@ -297,24 +314,34 @@ export async function startStream(streamId: string) {
     const ffmpegArgs = buildFFmpegArgs(stream, inputUrl, outputs, resolvedType);
     sendLog(streamId, `Launching FFmpeg with overlay burn-in...`);
 
-    // Spawn with fd 3 as a writable pipe for the overlay renderer
+    // Spawn with fd 3 (bg pipe) and fd 4 (ui pipe) as writable overlay pipes
     const ffmpegProc = spawn("ffmpeg", ffmpegArgs, {
-      stdio: ["pipe", "pipe", "pipe", "pipe"],
+      stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"],
       env: { ...process.env },
     });
 
-    // Start overlay renderer and pipe its PNG frames into FFmpeg fd 3
     const isVertical = stream.ratio === "mobile";
     const overlayW = isVertical ? 480 : 854;
     const overlayH = isVertical ? 854 : 480;
-    const renderer = new OverlayRenderer(overlayW, overlayH, currentOverlayState, isVertical);
-    renderer.start(10);
 
-    const overlayPipe = ffmpegProc.stdio[3] as NodeJS.WritableStream;
-    // Suppress ECONNRESET when FFmpeg exits abruptly — otherwise Node crashes
-    overlayPipe.on("error", () => {});
-    renderer.getStream().on("error", () => {});
-    renderer.getStream().pipe(overlayPipe, { end: false });
+    // bg renderer: gradient background pipe → fd 3
+    const bgRenderer = new OverlayRenderer(overlayW, overlayH, currentOverlayState, isVertical, "bg");
+    // ui renderer: chat / news / stats / break pipe → fd 4
+    const uiRenderer = new OverlayRenderer(overlayW, overlayH, currentOverlayState, isVertical, "ui");
+    bgRenderer.start(10);
+    uiRenderer.start(10);
+
+    const bgPipe = ffmpegProc.stdio[3] as NodeJS.WritableStream;
+    const uiPipe = ffmpegProc.stdio[4] as NodeJS.WritableStream;
+
+    // Suppress errors when FFmpeg exits abruptly
+    bgPipe.on("error", () => {});
+    uiPipe.on("error", () => {});
+    bgRenderer.getStream().on("error", () => {});
+    uiRenderer.getStream().on("error", () => {});
+
+    bgRenderer.getStream().pipe(bgPipe, { end: false });
+    uiRenderer.getStream().pipe(uiPipe, { end: false });
 
     let gotFrames = false;
     let lastProgressLog = 0;
@@ -376,7 +403,8 @@ export async function startStream(streamId: string) {
     ffmpegProc.stdout?.on("data", () => {});
 
     ffmpegProc.on("error", (err) => {
-      renderer.stop();
+      bgRenderer.stop();
+      uiRenderer.stop();
       if (err.message.includes("ENOENT")) {
         sendLog(streamId, `ERROR: ffmpeg not found. Install ffmpeg on your system.`);
       } else {
@@ -387,8 +415,9 @@ export async function startStream(streamId: string) {
     });
 
     ffmpegProc.on("exit", (code, signal) => {
-      // Always stop the renderer that belongs to THIS process instance.
-      renderer.stop();
+      // Always stop the renderers that belong to THIS process instance.
+      bgRenderer.stop();
+      uiRenderer.stop();
       sendLog(streamId, `FFmpeg exited (code: ${code}, signal: ${signal})`);
       // Guard: if a restart already started a NEW process for this stream,
       // the old exit must NOT trigger stream deletion — just bail out.
@@ -406,7 +435,8 @@ export async function startStream(streamId: string) {
 
     activeStreams.set(streamId, {
       ffmpegProcess: ffmpegProc,
-      renderer,
+      bgRenderer,
+      uiRenderer,
       muted: stream.muted,
       autoRestart: stream.autoRestart,
       watchdog,

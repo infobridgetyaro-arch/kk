@@ -39,15 +39,13 @@ export interface OverlayState {
   chatBurnPosition: OverlayPosition;
   chatBurnMessages: ChatBurnMessage[];
 
-  // ── Background gradient (semi-transparent wash over the video) ────────────
+  // ── Background gradient (rendered by the background pipe, BEHIND the video) ──
   bgGradientActive: boolean;
   bgGradient1: string;
   bgGradient2: string;
   bgGradientOpacity: number; // 0–1
 
   // ── Mobile (portrait) position overrides ─────────────────────────────────
-  // Used when stream.ratio === "mobile" (480×854). Keeps positions sensible
-  // on tall vertical canvases without touching the landscape layout.
   mobileStatsPosition: OverlayPosition;
   mobileSubsPosition: OverlayPosition;
   mobileChatBurnPosition: OverlayPosition;
@@ -81,12 +79,10 @@ export function defaultOverlayState(): OverlayState {
     chatBurnStyle: "Bubble",
     chatBurnPosition: { x: 2, y: 62 },
     chatBurnMessages: [],
-    // Background gradient defaults
     bgGradientActive: false,
     bgGradient1: "#0f0c29",
     bgGradient2: "#302b63",
-    bgGradientOpacity: 0.55,
-    // Mobile position defaults — adjusted for 9:16 portrait
+    bgGradientOpacity: 1.0,
     mobileStatsPosition: { x: 2, y: 2 },
     mobileSubsPosition: { x: 60, y: 2 },
     mobileChatBurnPosition: { x: 2, y: 55 },
@@ -94,6 +90,15 @@ export function defaultOverlayState(): OverlayState {
     mobileAdPosition: { x: 0, y: 0 },
   };
 }
+
+/**
+ * renderMode:
+ *   'bg'  — background pipe: only renders the gradient fill (behind the video).
+ *            Outputs a transparent PNG when gradient is off.
+ *   'ui'  — UI pipe: renders all overlays (chat, news, stats, subs, break screen)
+ *            on a transparent background. Break screen fully covers the video.
+ */
+export type RendererMode = "bg" | "ui";
 
 export class OverlayRenderer {
   private canvas: ReturnType<typeof createCanvas>;
@@ -106,21 +111,25 @@ export class OverlayRenderer {
   private running = false;
   private t0 = 0;
   private readonly isVertical: boolean;
+  private readonly renderMode: RendererMode;
 
   private readonly FADE_SPEED = 0.18;
+
+  // Alphas used by the UI renderer
   private alphas = {
-    news:       0,
-    ad:         0,
-    break:      0,
-    stats:      0,
-    subs:       0,
-    chatBurn:   0,
-    bgGradient: 0,
+    news:     0,
+    ad:       0,
+    break:    0,
+    stats:    0,
+    subs:     0,
+    chatBurn: 0,
+    // bg renderer uses this separately
+    bgGrad:   0,
   };
 
   private _panelAlpha = 1;
 
-  constructor(w: number, h: number, state: OverlayState, isVertical = false) {
+  constructor(w: number, h: number, state: OverlayState, isVertical = false, renderMode: RendererMode = "ui") {
     this.W = w;
     this.H = h;
     this.state = { ...state };
@@ -128,6 +137,7 @@ export class OverlayRenderer {
     this.ctx = this.canvas.getContext("2d");
     this.readable = new Readable({ read() {} });
     this.isVertical = isVertical;
+    this.renderMode = renderMode;
   }
 
   updateState(patch: Partial<OverlayState>) {
@@ -154,7 +164,7 @@ export class OverlayRenderer {
           return;
         }
       } catch {
-        // swallow render errors — keep the stream alive
+        // keep streaming even on render errors
       }
       this.timer = setTimeout(tick, ms);
     };
@@ -176,7 +186,7 @@ export class OverlayRenderer {
     return Math.round((pct / 100) * dim);
   }
 
-  // Returns the desktop or mobile position depending on stream orientation.
+  /** Pick the correct position for this renderer's orientation. */
   private pos(desktopPos: OverlayPosition, mobilePos: OverlayPosition): OverlayPosition {
     return this.isVertical ? mobilePos : desktopPos;
   }
@@ -199,50 +209,40 @@ export class OverlayRenderer {
   }
 
   private renderFrame(): Buffer {
-    const { ctx, W, H, state } = this;
+    const { ctx, W, H } = this;
     ctx.clearRect(0, 0, W, H);
+
+    // ── BACKGROUND PIPE ────────────────────────────────────────────────────
+    if (this.renderMode === "bg") {
+      const target = this.state.bgGradientActive ? (this.state.bgGradientOpacity ?? 1) : 0;
+      this.alphas.bgGrad = this.stepAlpha(this.alphas.bgGrad, target);
+      this.withPanelAlpha(this.alphas.bgGrad, () => this.drawBackground());
+      return this.canvas.toBuffer("image/png");
+    }
+
+    // ── UI PIPE ────────────────────────────────────────────────────────────
     const t = this.elapsed();
+    const wantBreak = this.state.breakActive ? 1 : 0;
+    const nonBreak = 1 - this.alphas.break;
 
-    const wantBreak = state.breakActive ? 1 : 0;
-    const nonBreakScale = 1 - this.alphas.break;
-
-    // ── Advance fade alphas ────────────────────────────────────────────────
-    this.alphas.bgGradient = this.stepAlpha(
-      this.alphas.bgGradient,
-      state.bgGradientActive && !state.breakActive ? state.bgGradientOpacity : 0,
-    );
-    this.alphas.news     = this.stepAlpha(this.alphas.news,     state.newsActive     && !state.breakActive ? 1 : 0);
-    this.alphas.ad       = this.stepAlpha(this.alphas.ad,       state.adActive       && !state.breakActive ? 1 : 0);
-    this.alphas.subs     = this.stepAlpha(this.alphas.subs,     state.subsOverlayActive && !!state.subs && !state.breakActive ? 1 : 0);
-    this.alphas.chatBurn = this.stepAlpha(this.alphas.chatBurn, state.chatBurnActive  && state.chatBurnMessages.length > 0 && !state.breakActive ? 1 : 0);
-    this.alphas.stats    = this.stepAlpha(this.alphas.stats,    !!(state.subs || state.viewers) && !state.breakActive ? 1 : 0);
+    this.alphas.news     = this.stepAlpha(this.alphas.news,     this.state.newsActive      && !this.state.breakActive ? 1 : 0);
+    this.alphas.ad       = this.stepAlpha(this.alphas.ad,       this.state.adActive        && !this.state.breakActive ? 1 : 0);
+    this.alphas.subs     = this.stepAlpha(this.alphas.subs,     this.state.subsOverlayActive && !!this.state.subs && !this.state.breakActive ? 1 : 0);
+    this.alphas.chatBurn = this.stepAlpha(this.alphas.chatBurn, this.state.chatBurnActive   && this.state.chatBurnMessages.length > 0 && !this.state.breakActive ? 1 : 0);
+    this.alphas.stats    = this.stepAlpha(this.alphas.stats,    !!(this.state.subs || this.state.viewers) && !this.state.breakActive ? 1 : 0);
     this.alphas.break    = this.stepAlpha(this.alphas.break,    wantBreak);
 
-    // ── Background gradient (draws first so everything else is on top) ────
-    // bgGradient alpha is independently faded; nonBreakScale dims it during break.
-    const bgA = this.alphas.bgGradient * nonBreakScale;
-    this.withPanelAlpha(bgA, () => this.drawBackground());
-
-    // ── Non-break layers ──────────────────────────────────────────────────
-    const adA       = this.alphas.ad       * nonBreakScale;
-    const newsA     = this.alphas.news     * nonBreakScale;
-    const subsA     = this.alphas.subs     * nonBreakScale;
-    const chatBurnA = this.alphas.chatBurn * nonBreakScale;
-    const statsA    = this.alphas.stats    * nonBreakScale;
-
-    this.withPanelAlpha(adA,       () => this.drawAd());
-    this.withPanelAlpha(newsA,     () => this.drawNews(t));
-    this.withPanelAlpha(subsA,     () => this.drawSubsOverlay(t));
-    this.withPanelAlpha(chatBurnA, () => this.drawChatBurn(t));
-    this.withPanelAlpha(statsA,    () => this.drawStats());
-
-    // ── Break screen on top ───────────────────────────────────────────────
-    this.withPanelAlpha(this.alphas.break, () => this.drawBreak(t));
+    this.withPanelAlpha(this.alphas.ad       * nonBreak, () => this.drawAd());
+    this.withPanelAlpha(this.alphas.news     * nonBreak, () => this.drawNews(t));
+    this.withPanelAlpha(this.alphas.subs     * nonBreak, () => this.drawSubsOverlay(t));
+    this.withPanelAlpha(this.alphas.chatBurn * nonBreak, () => this.drawChatBurn(t));
+    this.withPanelAlpha(this.alphas.stats    * nonBreak, () => this.drawStats());
+    this.withPanelAlpha(this.alphas.break,               () => this.drawBreak(t));
 
     return this.canvas.toBuffer("image/png");
   }
 
-  // ─── BACKGROUND GRADIENT ──────────────────────────────────────────────────
+  // ── BACKGROUND GRADIENT ────────────────────────────────────────────────────
 
   private drawBackground() {
     const { ctx, W, H, state } = this;
@@ -253,7 +253,7 @@ export class OverlayRenderer {
     ctx.fillRect(0, 0, W, H);
   }
 
-  // ─── STATS BAR ────────────────────────────────────────────────────────────
+  // ── STATS BAR ──────────────────────────────────────────────────────────────
 
   private drawStats() {
     const { ctx, W, H, state } = this;
@@ -263,9 +263,12 @@ export class OverlayRenderer {
     const x = this.px(effPos.x, W) || 14;
     const y = this.px(effPos.y, H) || 14;
     const bh = Math.max(22, Math.round(H * 0.038));
+    // Use wider badge on mobile so "LIVE" text fits
+    const liveWFrac = this.isVertical ? 0.13 : 0.085;
+    const statWFrac = this.isVertical ? 0.16 : 0.115;
     let cx = x;
 
-    const liveW = Math.round(W * 0.085);
+    const liveW = Math.round(W * liveWFrac);
     ctx.fillStyle = "rgba(0,0,0,0.82)";
     ctx.fillRect(cx, y, liveW, bh);
     ctx.fillStyle = "#e53e3e";
@@ -280,7 +283,7 @@ export class OverlayRenderer {
     cx += liveW + 4;
 
     const statBadge = (val: string, label: string, color: string) => {
-      const bw = Math.round(W * 0.115);
+      const bw = Math.round(W * statWFrac);
       ctx.fillStyle = "rgba(0,0,0,0.82)";
       ctx.fillRect(cx, y, bw, bh);
       ctx.fillStyle = color;
@@ -299,13 +302,13 @@ export class OverlayRenderer {
     if (state.viewers) statBadge(state.viewers, "viewers", "#34d399");
   }
 
-  // ─── SUBSCRIBER COUNT OVERLAY ─────────────────────────────────────────────
+  // ── SUBSCRIBER COUNT OVERLAY ───────────────────────────────────────────────
 
   private drawSubsOverlay(t: number) {
     switch (this.state.subsStyle) {
       case "Minimal":   return this.drawMinimalCounter();
       case "Animated":  return this.drawAnimatedCounter(t);
-      case "Card":      return this.drawCardBadge(t);
+      case "Card":      return this.drawCardBadge();
       case "Goal":      return this.drawGoalBar();
       case "HUD":
       default:          return this.drawHUDCounter();
@@ -326,9 +329,8 @@ export class OverlayRenderer {
     ctx.shadowBlur = 8;
     ctx.fillText(state.subs!, x, y);
     ctx.shadowBlur = 0;
-    const fs2 = Math.round(fs * 0.38);
     ctx.fillStyle = "rgba(255,255,255,0.55)";
-    ctx.font = `${fs2}px sans-serif`;
+    ctx.font = `${Math.round(fs * 0.38)}px sans-serif`;
     ctx.fillText("SUBSCRIBERS", x, y + fs + 4);
   }
 
@@ -340,17 +342,13 @@ export class OverlayRenderer {
     const bw = Math.round(W * 0.22);
     const bh = Math.round(H * 0.1);
     const glow = 0.5 + 0.5 * Math.sin(t * 2.5);
-
     ctx.fillStyle = "rgba(0,0,0,0.78)";
     ctx.fillRect(x, y, bw, bh);
-
     ctx.strokeStyle = `rgba(167,139,250,${0.4 + glow * 0.5})`;
     ctx.lineWidth = 2;
     ctx.strokeRect(x, y, bw, bh);
-
     ctx.shadowColor = `rgba(167,139,250,${glow * 0.6})`;
     ctx.shadowBlur = 12;
-
     const fs = Math.round(bh * 0.44);
     ctx.fillStyle = "#fff";
     ctx.font = `bold ${fs}px sans-serif`;
@@ -358,13 +356,12 @@ export class OverlayRenderer {
     ctx.textBaseline = "middle";
     ctx.fillText(state.subs!, x + bw / 2, y + bh * 0.43);
     ctx.shadowBlur = 0;
-
     ctx.fillStyle = "rgba(167,139,250,0.85)";
     ctx.font = `bold ${Math.round(bh * 0.22)}px sans-serif`;
     ctx.fillText("SUBSCRIBERS", x + bw / 2, y + bh * 0.77);
   }
 
-  private drawCardBadge(t: number) {
+  private drawCardBadge() {
     const { ctx, W, H, state } = this;
     const effPos = this.pos(state.subsPosition, state.mobileSubsPosition);
     const x = this.px(effPos.x, W);
@@ -372,7 +369,6 @@ export class OverlayRenderer {
     const bw = Math.round(W * 0.26);
     const bh = Math.round(H * 0.11);
     const iconSz = Math.round(bh * 0.56);
-
     const g = ctx.createLinearGradient(x, y, x + bw, y + bh);
     g.addColorStop(0, "rgba(20,20,40,0.88)");
     g.addColorStop(1, "rgba(40,20,80,0.85)");
@@ -381,7 +377,6 @@ export class OverlayRenderer {
     ctx.strokeStyle = "rgba(167,139,250,0.35)";
     ctx.lineWidth = 1;
     ctx.strokeRect(x, y, bw, bh);
-
     const cx2 = x + bh / 2;
     const cy2 = y + bh / 2;
     ctx.fillStyle = "#a78bfa";
@@ -393,14 +388,12 @@ export class OverlayRenderer {
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText("▶", cx2, cy2);
-
     const tx = x + bh + 8;
     ctx.fillStyle = "rgba(255,255,255,0.55)";
     ctx.font = `${Math.round(bh * 0.2)}px sans-serif`;
     ctx.textAlign = "left";
     ctx.textBaseline = "top";
     ctx.fillText("SUBSCRIBERS", tx, y + bh * 0.14);
-
     ctx.fillStyle = "#fff";
     ctx.font = `bold ${Math.round(bh * 0.42)}px sans-serif`;
     ctx.textBaseline = "middle";
@@ -413,19 +406,16 @@ export class OverlayRenderer {
     const x = this.px(effPos.x, W);
     const y = this.px(effPos.y, H);
     const bh = Math.max(20, Math.round(H * 0.038));
-    const label = `SUBS: ${state.subs}`;
     const bw = Math.round(W * 0.14);
-
     ctx.fillStyle = "rgba(0,0,0,0.82)";
     ctx.fillRect(x, y, bw, bh);
     ctx.fillStyle = "#a78bfa";
     ctx.fillRect(x, y, 3, bh);
-
     ctx.fillStyle = "#fff";
     ctx.font = `bold ${Math.round(bh * 0.5)}px sans-serif`;
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
-    ctx.fillText(label, x + 8, y + bh / 2);
+    ctx.fillText(`SUBS: ${state.subs}`, x + 8, y + bh / 2);
   }
 
   private drawGoalBar() {
@@ -435,46 +425,37 @@ export class OverlayRenderer {
     const y = this.px(effPos.y, H);
     const bw = Math.round(W * 0.3);
     const bh = Math.round(H * 0.075);
-
     const rawSubs = state.subs || "0";
     let currentNum = parseFloat(rawSubs);
     if (rawSubs.endsWith("M")) currentNum *= 1_000_000;
     else if (rawSubs.endsWith("K")) currentNum *= 1_000;
     const progress = Math.min(1, currentNum / Math.max(1, state.subsGoal));
-
     ctx.fillStyle = "rgba(0,0,0,0.82)";
     ctx.fillRect(x, y, bw, bh);
-
     const barY = y + bh * 0.58;
     const barH = Math.round(bh * 0.2);
     const barX = x + 8;
     const barW = bw - 16;
     ctx.fillStyle = "rgba(255,255,255,0.12)";
     ctx.fillRect(barX, barY, barW, barH);
-
     const fg = ctx.createLinearGradient(barX, barY, barX + barW, barY);
-    fg.addColorStop(0, "#667eea");
-    fg.addColorStop(1, "#a78bfa");
+    fg.addColorStop(0, "#667eea"); fg.addColorStop(1, "#a78bfa");
     ctx.fillStyle = fg;
     ctx.fillRect(barX, barY, Math.round(barW * progress), barH);
-
     const fs = Math.round(bh * 0.3);
     ctx.fillStyle = "#fff";
     ctx.font = `bold ${fs}px sans-serif`;
     ctx.textAlign = "left";
     ctx.textBaseline = "top";
     ctx.fillText(rawSubs, x + 8, y + bh * 0.08);
-
     const goalFmt = this.formatGoal(state.subsGoal);
     ctx.fillStyle = "rgba(255,255,255,0.45)";
     ctx.font = `${Math.round(fs * 0.8)}px sans-serif`;
     ctx.fillText(` / ${goalFmt} goal`, x + 8 + ctx.measureText(rawSubs).width, y + bh * 0.12);
-
-    const pctStr = `${Math.round(progress * 100)}%`;
     ctx.fillStyle = "rgba(167,139,250,0.9)";
     ctx.font = `bold ${Math.round(fs * 0.7)}px sans-serif`;
     ctx.textAlign = "right";
-    ctx.fillText(pctStr, x + bw - 8, y + bh * 0.1);
+    ctx.fillText(`${Math.round(progress * 100)}%`, x + bw - 8, y + bh * 0.1);
   }
 
   private formatGoal(n: number): string {
@@ -483,10 +464,22 @@ export class OverlayRenderer {
     return String(n);
   }
 
-  // ─── CHAT BURN-IN ─────────────────────────────────────────────────────────
+  // ── CHAT BURN-IN ───────────────────────────────────────────────────────────
 
   private drawChatBurn(t: number) {
-    switch (this.state.chatBurnStyle) {
+    const style = this.state.chatBurnStyle;
+    if (this.isVertical) {
+      // Mobile-native layouts
+      switch (style) {
+        case "Float":     return this.drawFloatChat();
+        case "Sidebar":   return this.drawSidebarChatMobile();
+        case "Highlight": return this.drawHighlightChat();
+        case "Ticker":    return this.drawTickerChat(t);
+        case "Bubble":
+        default:          return this.drawBubbleChatMobile();
+      }
+    }
+    switch (style) {
       case "Float":     return this.drawFloatChat();
       case "Sidebar":   return this.drawSidebarChat();
       case "Highlight": return this.drawHighlightChat();
@@ -496,11 +489,11 @@ export class OverlayRenderer {
     }
   }
 
+  // Desktop bubble chat
   private drawBubbleChat() {
     const { ctx, W, H, state } = this;
     const msgs = state.chatBurnMessages.slice(-4);
     if (!msgs.length) return;
-
     const effPos = this.pos(state.chatBurnPosition, state.mobileChatBurnPosition);
     const bx = this.px(effPos.x, W);
     const by = this.px(effPos.y, H);
@@ -508,41 +501,70 @@ export class OverlayRenderer {
     const lineH = Math.round(H * 0.05);
     const fontSize = Math.round(lineH * 0.36);
     const avatarR = Math.round(lineH * 0.32);
-
     msgs.forEach((msg, i) => {
       const my = by + i * (lineH + 5);
       if (my > H - lineH) return;
-
       ctx.fillStyle = "rgba(0,0,0,0.76)";
       ctx.fillRect(bx, my, maxBubbleW, lineH);
-
       ctx.fillStyle = msg.color || "#667eea";
       ctx.beginPath();
       ctx.arc(bx + avatarR + 6, my + lineH / 2, avatarR, 0, Math.PI * 2);
       ctx.fill();
-
       ctx.fillStyle = "#fff";
       ctx.font = `bold ${Math.round(avatarR * 0.95)}px sans-serif`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText((msg.name[0] || "?").toUpperCase(), bx + avatarR + 6, my + lineH / 2);
-
       const nameX = bx + avatarR * 2 + 14;
       ctx.font = `bold ${fontSize}px sans-serif`;
       ctx.textAlign = "left";
       ctx.fillStyle = msg.color || "#a78bfa";
       ctx.fillText(msg.name, nameX, my + lineH / 2);
       const nameW = ctx.measureText(msg.name).width;
-
       ctx.fillStyle = "rgba(255,255,255,0.88)";
       ctx.font = `${Math.round(fontSize * 0.9)}px sans-serif`;
       const msgX = nameX + nameW + 6;
       const available = maxBubbleW - (msgX - bx) - 8;
       let txt = msg.text;
-      while (txt.length > 3 && ctx.measureText(txt).width > available) {
-        txt = txt.slice(0, -4) + "…";
-      }
+      while (txt.length > 3 && ctx.measureText(txt).width > available) txt = txt.slice(0, -4) + "…";
       ctx.fillText(txt, msgX, my + lineH / 2);
+    });
+  }
+
+  // Mobile bubble chat — wider bubbles, full-width stack, no avatar for narrow canvas
+  private drawBubbleChatMobile() {
+    const { ctx, W, H, state } = this;
+    const msgs = state.chatBurnMessages.slice(-5);
+    if (!msgs.length) return;
+    const effPos = this.pos(state.chatBurnPosition, state.mobileChatBurnPosition);
+    const bx = this.px(effPos.x, W);
+    const by = this.px(effPos.y, H);
+    const maxBubbleW = Math.round(W * 0.9);
+    const lineH = Math.round(H * 0.038);  // slightly smaller for portrait
+    const fontSize = Math.round(lineH * 0.38);
+    msgs.forEach((msg, i) => {
+      const my = by + i * (lineH + 4);
+      if (my > H - lineH) return;
+      ctx.fillStyle = "rgba(0,0,0,0.78)";
+      ctx.fillRect(bx, my, maxBubbleW, lineH);
+      // Colour left-edge accent
+      ctx.fillStyle = msg.color || "#667eea";
+      ctx.fillRect(bx, my, 3, lineH);
+      // Name
+      const nameStr = msg.name + ": ";
+      ctx.font = `bold ${fontSize}px sans-serif`;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = msg.color || "#a78bfa";
+      ctx.fillText(nameStr, bx + 8, my + lineH / 2);
+      const nameW = ctx.measureText(nameStr).width;
+      // Message text
+      ctx.fillStyle = "rgba(255,255,255,0.88)";
+      ctx.font = `${Math.round(fontSize * 0.92)}px sans-serif`;
+      const available = maxBubbleW - nameW - 16;
+      let txt = msg.text;
+      while (txt.length > 3 && ctx.measureText(txt).width > available) txt = txt.slice(0, -4) + "…";
+      ctx.fillText(txt, bx + 8 + nameW, my + lineH / 2);
     });
   }
 
@@ -554,31 +576,23 @@ export class OverlayRenderer {
     const baseY = this.px(effPos.y, H);
     const lifetimeSec = 5;
     const fontSize = Math.round(H * 0.038);
-
     for (const msg of state.chatBurnMessages) {
       const ageSec = (now - msg.ts) / 1000;
       if (ageSec > lifetimeSec) continue;
-
       const hash = [...msg.name].reduce((acc, c) => acc + c.charCodeAt(0), 0);
       const spread = (hash % 11) / 10;
       const mx = baseX + Math.round(spread * Math.min(W * 0.4, W - baseX - fontSize * 8));
       const my = baseY - Math.round((ageSec / lifetimeSec) * H * 0.25);
-
-      const alpha = ageSec > lifetimeSec * 0.7
-        ? 1 - (ageSec - lifetimeSec * 0.7) / (lifetimeSec * 0.3)
-        : 1;
+      const alpha = ageSec > lifetimeSec * 0.7 ? 1 - (ageSec - lifetimeSec * 0.7) / (lifetimeSec * 0.3) : 1;
       if (alpha <= 0) continue;
-
       ctx.globalAlpha = this._panelAlpha * alpha;
-
-      ctx.fillStyle = "rgba(0,0,0,0.6)";
       ctx.font = `bold ${fontSize}px sans-serif`;
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
       const label = `${msg.name}: ${msg.text}`;
       const tw = ctx.measureText(label).width;
+      ctx.fillStyle = "rgba(0,0,0,0.6)";
       ctx.fillRect(mx - 4, my - fontSize * 0.7, tw + 8, fontSize * 1.4);
-
       ctx.fillStyle = msg.color || "#a78bfa";
       ctx.fillText(`${msg.name}:`, mx, my);
       const nw = ctx.measureText(`${msg.name}:`).width;
@@ -592,7 +606,6 @@ export class OverlayRenderer {
     const { ctx, W, H, state } = this;
     const msgs = state.chatBurnMessages.slice(-8);
     if (!msgs.length) return;
-
     const effPos = this.pos(state.chatBurnPosition, state.mobileChatBurnPosition);
     const panelW = Math.round(W * 0.3);
     const px2 = this.px(effPos.x, W);
@@ -600,13 +613,11 @@ export class OverlayRenderer {
     const panelH = Math.min(H - py2 - 8, msgs.length * Math.round(H * 0.06) + 16);
     const lineH = Math.round((panelH - 16) / msgs.length);
     const fontSize = Math.round(lineH * 0.38);
-
     ctx.fillStyle = "rgba(0,0,0,0.72)";
     ctx.fillRect(px2, py2, panelW, panelH);
     ctx.strokeStyle = "rgba(255,255,255,0.07)";
     ctx.lineWidth = 1;
     ctx.strokeRect(px2, py2, panelW, panelH);
-
     msgs.forEach((msg, i) => {
       const my = py2 + 8 + i * lineH;
       ctx.font = `bold ${fontSize}px sans-serif`;
@@ -620,9 +631,39 @@ export class OverlayRenderer {
       ctx.font = `${Math.round(fontSize * 0.92)}px sans-serif`;
       const available = panelW - 16 - nameW;
       let txt = msg.text;
-      while (txt.length > 3 && ctx.measureText(txt).width > available) {
-        txt = txt.slice(0, -4) + "…";
-      }
+      while (txt.length > 3 && ctx.measureText(txt).width > available) txt = txt.slice(0, -4) + "…";
+      ctx.fillText(txt, px2 + 8 + nameW, my);
+    });
+  }
+
+  // Mobile sidebar — wider panel suited for portrait canvas
+  private drawSidebarChatMobile() {
+    const { ctx, W, H, state } = this;
+    const msgs = state.chatBurnMessages.slice(-6);
+    if (!msgs.length) return;
+    const effPos = this.pos(state.chatBurnPosition, state.mobileChatBurnPosition);
+    const panelW = Math.round(W * 0.88);
+    const px2 = this.px(effPos.x, W);
+    const py2 = this.px(effPos.y, H);
+    const lineH = Math.round(H * 0.038);
+    const panelH = msgs.length * (lineH + 4) + 12;
+    const fontSize = Math.round(lineH * 0.38);
+    ctx.fillStyle = "rgba(0,0,0,0.72)";
+    ctx.fillRect(px2, py2, panelW, panelH);
+    msgs.forEach((msg, i) => {
+      const my = py2 + 6 + i * (lineH + 4);
+      ctx.font = `bold ${fontSize}px sans-serif`;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "top";
+      ctx.fillStyle = msg.color || "#a78bfa";
+      const nameStr = msg.name + ": ";
+      ctx.fillText(nameStr, px2 + 8, my);
+      const nameW = ctx.measureText(nameStr).width;
+      ctx.fillStyle = "rgba(255,255,255,0.82)";
+      ctx.font = `${Math.round(fontSize * 0.92)}px sans-serif`;
+      const available = panelW - 16 - nameW;
+      let txt = msg.text;
+      while (txt.length > 3 && ctx.measureText(txt).width > available) txt = txt.slice(0, -4) + "…";
       ctx.fillText(txt, px2 + 8 + nameW, my);
     });
   }
@@ -632,37 +673,30 @@ export class OverlayRenderer {
     const msgs = state.chatBurnMessages;
     if (!msgs.length) return;
     const msg = msgs[msgs.length - 1];
-
     const effPos = this.pos(state.chatBurnPosition, state.mobileChatBurnPosition);
-    const bw = Math.round(W * 0.55);
+    const bw = this.isVertical ? Math.round(W * 0.88) : Math.round(W * 0.55);
     const bh = Math.round(H * 0.14);
     const bx = this.px(effPos.x, W);
     const by = this.px(effPos.y, H);
-
     const g = ctx.createLinearGradient(bx, by, bx + bw, by + bh);
     g.addColorStop(0, "rgba(10,10,30,0.92)");
     g.addColorStop(1, "rgba(25,10,60,0.92)");
     ctx.fillStyle = g;
     ctx.fillRect(bx, by, bw, bh);
-
     ctx.fillStyle = msg.color || "#a78bfa";
     ctx.fillRect(bx, by, 4, bh);
-
     const fs1 = Math.round(bh * 0.26);
     ctx.font = `bold ${fs1}px sans-serif`;
     ctx.textAlign = "left";
     ctx.textBaseline = "top";
     ctx.fillStyle = msg.color || "#a78bfa";
     ctx.fillText(msg.name, bx + 14, by + bh * 0.12);
-
     const fs2 = Math.round(bh * 0.33);
     ctx.font = `${fs2}px sans-serif`;
     ctx.fillStyle = "#fff";
     ctx.textBaseline = "top";
     let txt = msg.text;
-    while (txt.length > 3 && ctx.measureText(txt).width > bw - 24) {
-      txt = txt.slice(0, -4) + "…";
-    }
+    while (txt.length > 3 && ctx.measureText(txt).width > bw - 24) txt = txt.slice(0, -4) + "…";
     ctx.fillText(txt, bx + 14, by + bh * 0.46);
   }
 
@@ -670,15 +704,12 @@ export class OverlayRenderer {
     const { ctx, W, H, state } = this;
     const msgs = state.chatBurnMessages.slice(-12);
     if (!msgs.length) return;
-
     const effPos = this.pos(state.chatBurnPosition, state.mobileChatBurnPosition);
     const bh = Math.max(28, Math.round(H * 0.05));
     const by2 = this.px(effPos.y, H);
     const y = by2 > 0 ? Math.min(H - bh, by2) : H - bh;
-
     ctx.fillStyle = "rgba(0,0,0,0.88)";
     ctx.fillRect(0, y, W, bh);
-
     const badge = Math.round(W * 0.09);
     ctx.fillStyle = "#34d399";
     ctx.fillRect(0, y, badge, bh);
@@ -687,14 +718,12 @@ export class OverlayRenderer {
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText("CHAT", badge / 2, y + bh / 2);
-
     const full = msgs.map((m) => `${m.name}: ${m.text}`).join("   •   ") + "   •   ";
     ctx.font = `${Math.round(bh * 0.32)}px sans-serif`;
     const tw = ctx.measureText(full).width;
     const area = W - badge - 8;
     const speed = W * 0.07;
     const offset = (t * speed) % (tw || 1);
-
     ctx.save();
     ctx.beginPath();
     ctx.rect(badge + 8, y, area, bh);
@@ -702,13 +731,11 @@ export class OverlayRenderer {
     ctx.fillStyle = "#fff";
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
-    for (let i = 0; i < 3; i++) {
-      ctx.fillText(full, badge + 8 - offset + i * (tw + 20), y + bh / 2);
-    }
+    for (let i = 0; i < 3; i++) ctx.fillText(full, badge + 8 - offset + i * (tw + 20), y + bh / 2);
     ctx.restore();
   }
 
-  // ─── NEWS ─────────────────────────────────────────────────────────────────
+  // ── NEWS ───────────────────────────────────────────────────────────────────
 
   private drawNews(t: number) {
     const { state } = this;
@@ -728,27 +755,23 @@ export class OverlayRenderer {
   private drawTicker(t: number, yBase: number) {
     const { ctx, W, H, state } = this;
     const bh = Math.max(32, Math.round(H * 0.056));
-    const badgeW = Math.round(W * 0.115);
+    const badgeW = Math.round(W * (this.isVertical ? 0.18 : 0.115));
     const y = yBase > 0 ? Math.min(H - bh, yBase) : H - bh;
-
     ctx.fillStyle = "rgba(0,0,0,0.93)";
     ctx.fillRect(0, y, W, bh);
     ctx.fillStyle = "#cc0001";
     ctx.fillRect(0, y, badgeW, bh);
-
     ctx.fillStyle = "#fff";
     ctx.font = `bold ${Math.round(bh * 0.32)}px sans-serif`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText("● LIVE", badgeW / 2, y + bh / 2);
-
     const area = W - badgeW - 8;
     ctx.font = `${Math.round(bh * 0.3)}px sans-serif`;
     const full = state.newsText + "     •     " + state.newsText;
     const tw = ctx.measureText(full).width;
     const speed = W * 0.09;
     const offset = (t * speed) % (tw + area);
-
     ctx.save();
     ctx.beginPath();
     ctx.rect(badgeW + 8, y, area, bh);
@@ -756,9 +779,7 @@ export class OverlayRenderer {
     ctx.fillStyle = "#fff";
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
-    for (let i = 0; i < 3; i++) {
-      ctx.fillText(full, badgeW + 8 - offset + i * (tw + 20), y + bh / 2);
-    }
+    for (let i = 0; i < 3; i++) ctx.fillText(full, badgeW + 8 - offset + i * (tw + 20), y + bh / 2);
     ctx.restore();
   }
 
@@ -767,10 +788,8 @@ export class OverlayRenderer {
     const bh = Math.max(44, Math.round(H * 0.068));
     const y = yBase > 0 ? Math.min(H - bh, yBase) : H - bh;
     const badgeW = Math.round(W * 0.12);
-
     ctx.fillStyle = "#cc0001";
     ctx.fillRect(0, y, W, bh);
-
     ctx.fillStyle = "#fff";
     ctx.fillRect(10, y + bh * 0.2, badgeW, bh * 0.6);
     ctx.fillStyle = "#cc0001";
@@ -778,7 +797,6 @@ export class OverlayRenderer {
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText("BREAKING", 10 + badgeW / 2, y + bh / 2);
-
     ctx.fillStyle = "#fff";
     ctx.font = `bold ${Math.round(bh * 0.34)}px sans-serif`;
     ctx.textAlign = "left";
@@ -788,20 +806,17 @@ export class OverlayRenderer {
   private drawLowerThird(xBase: number, yBase: number) {
     const { ctx, W, H, state } = this;
     const bh = Math.round(H * 0.09);
-    const bw = Math.round(W * 0.58);
+    const bw = Math.round(W * (this.isVertical ? 0.85 : 0.58));
     const y = yBase > 0 ? Math.min(H - bh, yBase) : H - bh - Math.round(H * 0.07);
-
     ctx.fillStyle = "#cc0001";
     ctx.fillRect(xBase, y, 5, bh);
     ctx.fillStyle = "rgba(0,0,0,0.9)";
     ctx.fillRect(xBase + 5, y, bw, bh);
-
     ctx.fillStyle = "#fff";
     ctx.font = `bold ${Math.round(bh * 0.36)}px sans-serif`;
     ctx.textAlign = "left";
     ctx.textBaseline = "top";
     ctx.fillText(state.newsText, xBase + 18, y + bh * 0.12);
-
     ctx.fillStyle = "#cc0001";
     ctx.font = `bold ${Math.round(bh * 0.24)}px sans-serif`;
     ctx.fillText("BintuNet Live", xBase + 18, y + bh * 0.56);
@@ -814,13 +829,11 @@ export class OverlayRenderer {
     g.addColorStop(1, "rgba(0,0,0,0.82)");
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, W, H);
-
     const fs = Math.round(Math.min(W, H) * 0.052);
     ctx.fillStyle = "#fff";
     ctx.font = `bold ${fs}px sans-serif`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-
     const words = state.newsText.split(" ");
     const maxW = W * 0.72;
     const lines: string[] = [];
@@ -837,7 +850,7 @@ export class OverlayRenderer {
     ctx.fillRect(W / 2 - 30, H / 2 + lines.length * lh / 2 + 8, 60, 3);
   }
 
-  // ─── ADS ──────────────────────────────────────────────────────────────────
+  // ── ADS ────────────────────────────────────────────────────────────────────
 
   private drawAd() {
     const { state } = this;
@@ -845,23 +858,20 @@ export class OverlayRenderer {
     const y = this.px(effPos.y, this.H);
     const bh = Math.max(44, Math.round(this.H * 0.068));
     switch (state.adStyle) {
-      case "Corner Pop": return this.drawCornerAd();
+      case "Corner Pop":  return this.drawCornerAd();
       case "Fullscreen":
-      case "Card":       return this.drawFullscreenAd();
-      case "Strip":      return this.drawStripAd(y, bh);
-      default:           return this.drawBannerAd(y, bh);
+      case "Card":        return this.drawFullscreenAd();
+      case "Strip":       return this.drawStripAd(y, bh);
+      default:            return this.drawBannerAd(y, bh);
     }
   }
 
   private drawBannerAd(y: number, bh: number) {
     const { ctx, W, state } = this;
     const g = ctx.createLinearGradient(0, 0, W, 0);
-    g.addColorStop(0, "#667eea");
-    g.addColorStop(0.5, "#764ba2");
-    g.addColorStop(1, "#c850c0");
+    g.addColorStop(0, "#667eea"); g.addColorStop(0.5, "#764ba2"); g.addColorStop(1, "#c850c0");
     ctx.fillStyle = g;
     ctx.fillRect(0, y, W, bh);
-
     const bw = Math.round(W * 0.09);
     ctx.fillStyle = "rgba(255,255,255,0.22)";
     ctx.fillRect(10, y + bh * 0.2, bw, bh * 0.6);
@@ -870,7 +880,6 @@ export class OverlayRenderer {
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
     ctx.fillText("SPONSORED", 14, y + bh / 2);
-
     ctx.font = `bold ${Math.round(bh * 0.33)}px sans-serif`;
     ctx.fillText(state.adText, bw + 24, y + bh * 0.36);
     ctx.font = `${Math.round(bh * 0.24)}px sans-serif`;
@@ -881,8 +890,7 @@ export class OverlayRenderer {
   private drawStripAd(y: number, bh: number) {
     const { ctx, W, state } = this;
     const g = ctx.createLinearGradient(0, 0, W, 0);
-    g.addColorStop(0, "#38ef7d");
-    g.addColorStop(1, "#11998e");
+    g.addColorStop(0, "#38ef7d"); g.addColorStop(1, "#11998e");
     ctx.fillStyle = g;
     ctx.fillRect(0, y, W, bh);
     ctx.fillStyle = "#fff";
@@ -914,9 +922,7 @@ export class OverlayRenderer {
   private drawFullscreenAd() {
     const { ctx, W, H, state } = this;
     const g = ctx.createLinearGradient(0, 0, W, H);
-    g.addColorStop(0, "#0f0c29");
-    g.addColorStop(0.5, "#302b63");
-    g.addColorStop(1, "#24243e");
+    g.addColorStop(0, "#0f0c29"); g.addColorStop(0.5, "#302b63"); g.addColorStop(1, "#24243e");
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, W, H);
     const fs = Math.round(Math.min(W, H) * 0.052);
@@ -930,11 +936,10 @@ export class OverlayRenderer {
     ctx.fillText(state.adSub, W / 2, H * 0.57);
   }
 
-  // ─── BREAK ────────────────────────────────────────────────────────────────
+  // ── BREAK SCREEN (UI pipe — covers everything with opaque fill) ────────────
 
   private drawBreak(t: number) {
-    const { state } = this;
-    switch (state.breakStyle) {
+    switch (this.state.breakStyle) {
       case "Neon":    return this.drawNeonBreak(t);
       case "Glass":   return this.drawGlassBreak(t);
       case "Wave":    return this.drawWaveBreak(t);
