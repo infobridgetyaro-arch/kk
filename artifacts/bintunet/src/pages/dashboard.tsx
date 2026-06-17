@@ -10,6 +10,23 @@ import { StreamCard } from "@/components/stream-card";
 import { Plus, Radio, LogOut, Wifi, WifiOff, Link, Copy, RefreshCw, X, Tv2 } from "lucide-react";
 import type { StreamConfig } from "@/types/schema";
 
+interface ChatMessage {
+  id: string;
+  authorName: string;
+  authorPhoto: string;
+  text: string;
+  publishedAt: string;
+  isMember: boolean;
+  isModerator: boolean;
+  isOwner: boolean;
+}
+
+interface StreamStats {
+  subs: string | null;
+  viewers: string | null;
+  hasChat: boolean;
+}
+
 function InviteModal({ onClose }: { onClose: () => void }) {
   const { toast } = useToast();
   const [inviteUrl, setInviteUrl] = useState("");
@@ -122,7 +139,10 @@ export default function Dashboard() {
   const { isConnected, subscribe } = useWebSocket();
   const [streams, setStreams] = useState<StreamConfig[]>([]);
   const [streamLogs, setStreamLogs] = useState<Record<string, string[]>>({});
+  const [streamStats, setStreamStats] = useState<Record<string, StreamStats>>({});
+  const [streamChat, setStreamChat] = useState<Record<string, ChatMessage[]>>({});
   const [showInvite, setShowInvite] = useState(false);
+  const seenChatIds = useState<Record<string, Set<string>>>(() => ({}))[0];
 
   const fetchStreams = useCallback(async () => {
     try {
@@ -152,8 +172,34 @@ export default function Dashboard() {
         );
       }
     });
-    return () => { unsubLog(); unsubStatus(); };
-  }, [subscribe]);
+    const unsubStats = subscribe("stats", (msg) => {
+      if (msg.streamId && msg.data) {
+        setStreamStats((prev) => ({
+          ...prev,
+          [msg.streamId!]: {
+            subs: msg.data.subs ?? null,
+            viewers: msg.data.viewers ?? null,
+            hasChat: msg.data.hasChat ?? false,
+          },
+        }));
+      }
+    });
+    const unsubChat = subscribe("chat", (msg) => {
+      if (msg.streamId && Array.isArray(msg.data)) {
+        const id = msg.streamId!;
+        if (!seenChatIds[id]) seenChatIds[id] = new Set();
+        const newMsgs = (msg.data as ChatMessage[]).filter((m) => !seenChatIds[id].has(m.id));
+        if (newMsgs.length) {
+          newMsgs.forEach((m) => seenChatIds[id].add(m.id));
+          setStreamChat((prev) => ({
+            ...prev,
+            [id]: [...(prev[id] || []), ...newMsgs].slice(-200),
+          }));
+        }
+      }
+    });
+    return () => { unsubLog(); unsubStatus(); unsubStats(); unsubChat(); };
+  }, [subscribe, seenChatIds]);
 
   const addStream = async () => {
     try {
@@ -164,6 +210,7 @@ export default function Dashboard() {
         cameraDevice: "/dev/video0",
         youtubeStreamKey: "",
         facebookRtmpUrl: "",
+        youtubeChannelId: "",
         ratio: "mobile",
         quality: "best",
         fps: "30",
@@ -218,6 +265,8 @@ export default function Dashboard() {
       await apiRequest("DELETE", `/api/streams/${id}`);
       setStreams((prev) => prev.filter((s) => s.id !== id));
       setStreamLogs((prev) => { const n = { ...prev }; delete n[id]; return n; });
+      setStreamStats((prev) => { const n = { ...prev }; delete n[id]; return n; });
+      setStreamChat((prev) => { const n = { ...prev }; delete n[id]; return n; });
       toast({ title: "Stream removed" });
     } catch (e: any) {
       toast({ title: "Error", description: e.message, variant: "destructive" });
@@ -237,8 +286,6 @@ export default function Dashboard() {
   return (
     <div className="min-h-screen bg-background">
       {showInvite && <InviteModal onClose={() => setShowInvite(false)} />}
-
-      {/* Draggable floating subscriber count widget */}
 
       <header className="sticky top-0 z-40 border-b bg-card/90 backdrop-blur-md">
         <div className="max-w-5xl mx-auto px-4 py-2 flex items-center justify-between gap-2">
@@ -348,6 +395,8 @@ export default function Dashboard() {
                 key={stream.id}
                 stream={stream}
                 logs={streamLogs[stream.id] || []}
+                stats={streamStats[stream.id] ?? null}
+                chatMessages={streamChat[stream.id] || []}
                 onStart={startStream}
                 onStop={stopStream}
                 onRestart={restartStream}

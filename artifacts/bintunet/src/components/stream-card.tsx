@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -8,19 +8,34 @@ import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-
 import {
   Play, Square, RotateCcw, Trash2, ChevronDown, ChevronUp,
   Volume2, VolumeX, Monitor, Smartphone, Settings2, Terminal,
   Video, Camera, Radio, Info, Wifi, Usb, HelpCircle, Youtube,
+  Link2, Copy, Check, BarChart2,
 } from "lucide-react";
 import { SiTiktok } from "react-icons/si";
 import type { StreamConfig } from "@/types/schema";
 import { LivePreview } from "./live-preview";
+import { StatsWidget } from "./stats-widget";
+import { useToast } from "@/hooks/use-toast";
+
+interface ChatMessage {
+  id: string;
+  authorName: string;
+  authorPhoto: string;
+  text: string;
+  publishedAt: string;
+  isMember: boolean;
+  isModerator: boolean;
+  isOwner: boolean;
+}
 
 interface StreamCardProps {
   stream: StreamConfig;
   logs: string[];
+  stats: { subs: string | null; viewers: string | null; hasChat: boolean } | null;
+  chatMessages: ChatMessage[];
   onStart: (id: string) => void;
   onStop: (id: string) => void;
   onRestart: (id: string) => void;
@@ -164,6 +179,45 @@ function CameraGuide() {
   );
 }
 
+function CameraLinkButton({ streamId }: { streamId: string }) {
+  const { toast } = useToast();
+  const [loading, setLoading] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  const generate = async () => {
+    setLoading(true);
+    try {
+      const res = await fetch(`/api/streams/${streamId}/camera-token`, { credentials: "include" });
+      if (!res.ok) throw new Error("Failed to generate link");
+      const data = await res.json();
+      await navigator.clipboard.writeText(data.url);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 3000);
+      toast({ title: "Camera link copied!", description: "Share this link to show the YouTube live chat." });
+    } catch (e: any) {
+      toast({ title: "Error", description: e.message, variant: "destructive" });
+    }
+    setLoading(false);
+  };
+
+  return (
+    <Button
+      variant="outline"
+      size="sm"
+      onClick={generate}
+      disabled={loading}
+      className="gap-1.5 text-xs h-8"
+      data-testid={`button-camera-link-${streamId}`}
+    >
+      {copied ? (
+        <><Check className="w-3.5 h-3.5 text-emerald-500" /> Copied!</>
+      ) : (
+        <><Link2 className="w-3.5 h-3.5" /> Camera View Link</>
+      )}
+    </Button>
+  );
+}
+
 function getSourceDisplay(stream: StreamConfig): string {
   if (stream.sourceType === "youtube") return stream.youtubeSourceUrl || "";
   if (stream.sourceType === "camera") return stream.cameraDevice || "/dev/video0";
@@ -177,14 +231,19 @@ function canStart(stream: StreamConfig): boolean {
   return !!(stream.tiktokUsername) && hasOutput;
 }
 
-export function StreamCard({ stream, logs, onStart, onStop, onRestart, onDelete, onUpdate, onToggleMute, index }: StreamCardProps) {
+export function StreamCard({
+  stream, logs, stats, chatMessages,
+  onStart, onStop, onRestart, onDelete, onUpdate, onToggleMute, index,
+}: StreamCardProps) {
   const [settingsOpen, setSettingsOpen] = useState(true);
   const [logsOpen, setLogsOpen] = useState(false);
+  const [showStats, setShowStats] = useState(false);
   const logEndRef = useRef<HTMLDivElement>(null);
   const isActive = stream.status === "streaming" || stream.status === "reconnecting";
   const config = statusConfig[stream.status];
   const sourceType = stream.sourceType || "tiktok";
   const SourceIcon = sourceTypeConfig[sourceType].icon;
+  const apiKeyMissing = !process.env.GOOGLE_API_KEY; // will always be false client-side; widget handles it
 
   useEffect(() => {
     if (logsOpen && logEndRef.current) {
@@ -195,315 +254,364 @@ export function StreamCard({ stream, logs, onStart, onStop, onRestart, onDelete,
   const sourceDisplay = getSourceDisplay(stream);
 
   return (
-    <Card className="relative" data-testid={`card-stream-${stream.id}`}>
-      <CardHeader className="flex flex-row items-center justify-between gap-2 pb-3">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="flex items-center gap-2">
-            <div className={`w-2.5 h-2.5 rounded-full ${config.color} ${isActive ? "animate-pulse" : ""}`} />
-            <CardTitle className="text-base truncate">
-              Stream {index + 1}
-              {sourceDisplay && (
-                <span className="text-muted-foreground font-normal text-sm ml-2 flex items-center gap-1 inline-flex">
-                  <SourceIcon className={`w-3 h-3 ${sourceTypeConfig[sourceType].color}`} />
-                  {sourceDisplay}
-                </span>
-              )}
-            </CardTitle>
-          </div>
-          <Badge variant={config.badgeVariant} className="text-xs shrink-0" data-testid={`badge-status-${stream.id}`}>
-            {config.label}
-          </Badge>
-        </div>
-        <Button
-          size="icon"
-          variant="ghost"
-          onClick={() => onDelete(stream.id)}
-          className="shrink-0 text-muted-foreground"
-          data-testid={`button-delete-${stream.id}`}
-        >
-          <Trash2 className="w-4 h-4" />
-        </Button>
-      </CardHeader>
+    <>
+      {showStats && (
+        <StatsWidget
+          streamId={stream.id}
+          subs={stats?.subs ?? null}
+          viewers={stats?.viewers ?? null}
+          hasChat={stats?.hasChat ?? false}
+          chatMessages={chatMessages}
+          apiKeyMissing={false}
+          channelId={stream.youtubeChannelId}
+        />
+      )}
 
-      <CardContent className="space-y-4">
-        <Collapsible open={settingsOpen} onOpenChange={setSettingsOpen}>
-          <CollapsibleTrigger asChild>
-            <Button variant="ghost" size="sm" className="w-full justify-between text-muted-foreground" data-testid={`button-toggle-settings-${stream.id}`}>
-              <span className="flex items-center gap-2">
-                <Settings2 className="w-4 h-4" />
-                Configuration
-              </span>
-              {settingsOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-            </Button>
-          </CollapsibleTrigger>
-          <CollapsibleContent className="pt-3 space-y-4">
-
-            <div className="space-y-2">
-              <Label className="text-sm">Input Source</Label>
-              <div className="grid grid-cols-3 gap-2">
-                {(["tiktok", "youtube", "camera"] as const).map((type) => {
-                  const cfg = sourceTypeConfig[type];
-                  const Icon = cfg.icon;
-                  const selected = sourceType === type;
-                  return (
-                    <button
-                      key={type}
-                      onClick={() => !isActive && onUpdate(stream.id, { sourceType: type })}
-                      disabled={isActive}
-                      data-testid={`button-source-${type}-${stream.id}`}
-                      className={`flex flex-col items-center gap-1.5 p-2.5 rounded-lg border text-xs font-medium transition-all ${
-                        selected
-                          ? "border-primary bg-primary/10 text-primary"
-                          : "border-border bg-card text-muted-foreground hover:border-primary/50 hover:text-foreground"
-                      } disabled:opacity-50 disabled:cursor-not-allowed`}
-                    >
-                      <Icon className={`w-4 h-4 ${selected ? "text-primary" : cfg.color}`} />
-                      {cfg.label}
-                    </button>
-                  );
-                })}
-              </div>
+      <Card className="relative" data-testid={`card-stream-${stream.id}`}>
+        <CardHeader className="flex flex-row items-center justify-between gap-2 pb-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="flex items-center gap-2">
+              <div className={`w-2.5 h-2.5 rounded-full ${config.color} ${isActive ? "animate-pulse" : ""}`} />
+              <CardTitle className="text-base truncate">
+                Stream {index + 1}
+                {sourceDisplay && (
+                  <span className="text-muted-foreground font-normal text-sm ml-2 flex items-center gap-1 inline-flex">
+                    <SourceIcon className={`w-3 h-3 ${sourceTypeConfig[sourceType].color}`} />
+                    {sourceDisplay}
+                  </span>
+                )}
+              </CardTitle>
             </div>
-
-            {sourceType === "tiktok" && (
-              <div className="space-y-2">
-                <Label htmlFor={`tiktok-${stream.id}`} className="text-sm flex items-center gap-1.5">
-                  <SiTiktok className="w-3.5 h-3.5 text-pink-500" /> TikTok Username
-                </Label>
-                <Input
-                  id={`tiktok-${stream.id}`}
-                  placeholder="username (without @)"
-                  value={stream.tiktokUsername}
-                  onChange={(e) => onUpdate(stream.id, { tiktokUsername: e.target.value })}
-                  disabled={isActive}
-                  data-testid={`input-tiktok-${stream.id}`}
-                />
-              </div>
+            <Badge variant={config.badgeVariant} className="text-xs shrink-0" data-testid={`badge-status-${stream.id}`}>
+              {config.label}
+            </Badge>
+          </div>
+          <div className="flex items-center gap-1 shrink-0">
+            {stream.youtubeChannelId && (
+              <Button
+                size="icon"
+                variant="ghost"
+                onClick={() => setShowStats((v) => !v)}
+                className={`w-7 h-7 ${showStats ? "text-primary" : "text-muted-foreground"}`}
+                title="Toggle stats widget"
+                data-testid={`button-stats-${stream.id}`}
+              >
+                <BarChart2 className="w-4 h-4" />
+              </Button>
             )}
+            <Button
+              size="icon"
+              variant="ghost"
+              onClick={() => onDelete(stream.id)}
+              className="w-7 h-7 text-muted-foreground"
+              data-testid={`button-delete-${stream.id}`}
+            >
+              <Trash2 className="w-4 h-4" />
+            </Button>
+          </div>
+        </CardHeader>
 
-            {sourceType === "youtube" && (
+        <CardContent className="space-y-4">
+          <Collapsible open={settingsOpen} onOpenChange={setSettingsOpen}>
+            <CollapsibleTrigger asChild>
+              <Button variant="ghost" size="sm" className="w-full justify-between text-muted-foreground" data-testid={`button-toggle-settings-${stream.id}`}>
+                <span className="flex items-center gap-2">
+                  <Settings2 className="w-4 h-4" />
+                  Configuration
+                </span>
+                {settingsOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+              </Button>
+            </CollapsibleTrigger>
+            <CollapsibleContent className="pt-3 space-y-4">
+
               <div className="space-y-2">
-                <Label htmlFor={`yt-src-${stream.id}`} className="text-sm flex items-center gap-1.5">
-                  <Youtube className="w-3.5 h-3.5 text-red-500" /> YouTube Username or URL
-                </Label>
-                <Input
-                  id={`yt-src-${stream.id}`}
-                  placeholder="@channelname  or  youtube.com/watch?v=..."
-                  value={stream.youtubeSourceUrl}
-                  onChange={(e) => onUpdate(stream.id, { youtubeSourceUrl: e.target.value })}
-                  disabled={isActive}
-                  data-testid={`input-youtube-source-${stream.id}`}
-                />
-                <p className="text-xs text-muted-foreground">
-                  Requires <code className="bg-muted px-1 rounded">yt-dlp</code> installed on the server. Channel must be live.
-                </p>
+                <Label className="text-sm">Input Source</Label>
+                <div className="grid grid-cols-3 gap-2">
+                  {(["tiktok", "youtube", "camera"] as const).map((type) => {
+                    const cfg = sourceTypeConfig[type];
+                    const Icon = cfg.icon;
+                    const selected = sourceType === type;
+                    return (
+                      <button
+                        key={type}
+                        onClick={() => !isActive && onUpdate(stream.id, { sourceType: type })}
+                        disabled={isActive}
+                        data-testid={`button-source-${type}-${stream.id}`}
+                        className={`flex flex-col items-center gap-1.5 p-2.5 rounded-lg border text-xs font-medium transition-all ${
+                          selected
+                            ? "border-primary bg-primary/10 text-primary"
+                            : "border-border bg-card text-muted-foreground hover:border-primary/50 hover:text-foreground"
+                        } disabled:opacity-50 disabled:cursor-not-allowed`}
+                      >
+                        <Icon className={`w-4 h-4 ${selected ? "text-primary" : cfg.color}`} />
+                        {cfg.label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-            )}
 
-            {sourceType === "camera" && (
-              <div className="space-y-3">
+              {sourceType === "tiktok" && (
                 <div className="space-y-2">
-                  <Label htmlFor={`cam-${stream.id}`} className="text-sm flex items-center gap-1.5">
-                    <Camera className="w-3.5 h-3.5 text-blue-500" /> Camera Device or RTSP URL
+                  <Label htmlFor={`tiktok-${stream.id}`} className="text-sm flex items-center gap-1.5">
+                    <SiTiktok className="w-3.5 h-3.5 text-pink-500" /> TikTok Username
                   </Label>
                   <Input
-                    id={`cam-${stream.id}`}
-                    placeholder="/dev/video0  or  rtsp://192.168.1.x:8080/video"
-                    value={stream.cameraDevice}
-                    onChange={(e) => onUpdate(stream.id, { cameraDevice: e.target.value })}
+                    id={`tiktok-${stream.id}`}
+                    placeholder="username (without @)"
+                    value={stream.tiktokUsername}
+                    onChange={(e) => onUpdate(stream.id, { tiktokUsername: e.target.value })}
                     disabled={isActive}
-                    data-testid={`input-camera-${stream.id}`}
+                    data-testid={`input-tiktok-${stream.id}`}
+                  />
+                </div>
+              )}
+
+              {sourceType === "youtube" && (
+                <div className="space-y-2">
+                  <Label htmlFor={`yt-src-${stream.id}`} className="text-sm flex items-center gap-1.5">
+                    <Youtube className="w-3.5 h-3.5 text-red-500" /> YouTube Username or URL
+                  </Label>
+                  <Input
+                    id={`yt-src-${stream.id}`}
+                    placeholder="@channelname  or  youtube.com/watch?v=..."
+                    value={stream.youtubeSourceUrl}
+                    onChange={(e) => onUpdate(stream.id, { youtubeSourceUrl: e.target.value })}
+                    disabled={isActive}
+                    data-testid={`input-youtube-source-${stream.id}`}
                   />
                   <p className="text-xs text-muted-foreground">
-                    Enter a local device path or any RTSP/HTTP stream URL
+                    Requires <code className="bg-muted px-1 rounded">yt-dlp</code> installed on the server. Channel must be live.
                   </p>
                 </div>
-                <CameraGuide />
-              </div>
-            )}
+              )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="space-y-2">
-                <Label htmlFor={`youtube-key-${stream.id}`} className="text-sm flex items-center gap-1.5">
-                  <Youtube className="w-3.5 h-3.5 text-red-500" /> YouTube Stream Key
-                </Label>
-                <Input
-                  id={`youtube-key-${stream.id}`}
-                  placeholder="xxxx-xxxx-xxxx-xxxx"
-                  type="password"
-                  value={stream.youtubeStreamKey}
-                  onChange={(e) => onUpdate(stream.id, { youtubeStreamKey: e.target.value })}
-                  disabled={isActive}
-                  data-testid={`input-youtube-${stream.id}`}
-                />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor={`facebook-${stream.id}`} className="text-sm">
-                  Facebook Stream Key <span className="text-muted-foreground font-normal">(optional)</span>
-                </Label>
-                <Input
-                  id={`facebook-${stream.id}`}
-                  placeholder="Leave empty if not needed"
-                  type="password"
-                  value={stream.facebookRtmpUrl}
-                  onChange={(e) => onUpdate(stream.id, { facebookRtmpUrl: e.target.value })}
-                  disabled={isActive}
-                  data-testid={`input-facebook-${stream.id}`}
-                />
-              </div>
-            </div>
+              {sourceType === "camera" && (
+                <div className="space-y-3">
+                  <div className="space-y-2">
+                    <Label htmlFor={`cam-${stream.id}`} className="text-sm flex items-center gap-1.5">
+                      <Camera className="w-3.5 h-3.5 text-blue-500" /> Camera Device or RTSP URL
+                    </Label>
+                    <Input
+                      id={`cam-${stream.id}`}
+                      placeholder="/dev/video0  or  rtsp://192.168.1.x:8080/video"
+                      value={stream.cameraDevice}
+                      onChange={(e) => onUpdate(stream.id, { cameraDevice: e.target.value })}
+                      disabled={isActive}
+                      data-testid={`input-camera-${stream.id}`}
+                    />
+                    <p className="text-xs text-muted-foreground">
+                      Enter a local device path or any RTSP/HTTP stream URL
+                    </p>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs text-muted-foreground">Share a link showing live YouTube chat for this camera.</p>
+                    <CameraLinkButton streamId={stream.id} />
+                  </div>
+                  <CameraGuide />
+                </div>
+              )}
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              <div className="space-y-2">
-                <Label className="text-sm">Layout</Label>
-                <Select
-                  value={stream.ratio}
-                  onValueChange={(v) => onUpdate(stream.id, { ratio: v as "mobile" | "desktop" })}
-                  disabled={isActive}
-                >
-                  <SelectTrigger data-testid={`select-ratio-${stream.id}`}>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="mobile">
-                      <span className="flex items-center gap-2"><Smartphone className="w-3 h-3" /> Mobile</span>
-                    </SelectItem>
-                    <SelectItem value="desktop">
-                      <span className="flex items-center gap-2"><Monitor className="w-3 h-3" /> Desktop</span>
-                    </SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="space-y-2">
-                <Label className="text-sm">Quality</Label>
-                <Select
-                  value={stream.quality}
-                  onValueChange={(v) => onUpdate(stream.id, { quality: v as any })}
-                  disabled={isActive}
-                >
-                  <SelectTrigger data-testid={`select-quality-${stream.id}`}>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="best">Best</SelectItem>
-                    <SelectItem value="720p">720p</SelectItem>
-                    <SelectItem value="480p">480p</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="space-y-2">
-                <Label className="text-sm">FPS</Label>
-                <Select
-                  value={stream.fps}
-                  onValueChange={(v) => onUpdate(stream.id, { fps: v as any })}
-                  disabled={isActive}
-                >
-                  <SelectTrigger data-testid={`select-fps-${stream.id}`}>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="20">20 FPS</SelectItem>
-                    <SelectItem value="25">25 FPS</SelectItem>
-                    <SelectItem value="30">30 FPS</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="space-y-2">
-                <Label className="text-sm">Auto-Restart</Label>
-                <div className="flex items-center gap-2 h-9">
-                  <Switch
-                    checked={stream.autoRestart}
-                    onCheckedChange={(v) => onUpdate(stream.id, { autoRestart: v })}
-                    data-testid={`switch-autorestart-${stream.id}`}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <Label htmlFor={`youtube-key-${stream.id}`} className="text-sm flex items-center gap-1.5">
+                    <Youtube className="w-3.5 h-3.5 text-red-500" /> YouTube Stream Key
+                  </Label>
+                  <Input
+                    id={`youtube-key-${stream.id}`}
+                    placeholder="xxxx-xxxx-xxxx-xxxx"
+                    type="password"
+                    value={stream.youtubeStreamKey}
+                    onChange={(e) => onUpdate(stream.id, { youtubeStreamKey: e.target.value })}
+                    disabled={isActive}
+                    data-testid={`input-youtube-${stream.id}`}
                   />
-                  <span className="text-xs text-muted-foreground">{stream.autoRestart ? "On" : "Off"}</span>
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor={`facebook-${stream.id}`} className="text-sm">
+                    Facebook Stream Key <span className="text-muted-foreground font-normal">(optional)</span>
+                  </Label>
+                  <Input
+                    id={`facebook-${stream.id}`}
+                    placeholder="Leave empty if not needed"
+                    type="password"
+                    value={stream.facebookRtmpUrl}
+                    onChange={(e) => onUpdate(stream.id, { facebookRtmpUrl: e.target.value })}
+                    disabled={isActive}
+                    data-testid={`input-facebook-${stream.id}`}
+                  />
                 </div>
               </div>
-            </div>
-          </CollapsibleContent>
-        </Collapsible>
 
+              {/* YouTube Channel ID for stats */}
+              <div className="space-y-2">
+                <Label htmlFor={`channel-id-${stream.id}`} className="text-sm flex items-center gap-1.5">
+                  <BarChart2 className="w-3.5 h-3.5 text-violet-500" /> YouTube Channel ID
+                  <span className="text-muted-foreground font-normal">(for live stats &amp; chat)</span>
+                </Label>
+                <Input
+                  id={`channel-id-${stream.id}`}
+                  placeholder="UCxxxxxxxxxxxxxxxxxxxxxxxx"
+                  value={stream.youtubeChannelId}
+                  onChange={(e) => onUpdate(stream.id, { youtubeChannelId: e.target.value })}
+                  data-testid={`input-channel-id-${stream.id}`}
+                />
+                <p className="text-xs text-muted-foreground">
+                  Find it at <code className="bg-muted px-1 rounded">youtube.com/@channel → About → Share → Copy channel ID</code>.
+                  Enables live subscriber count, viewer count, and chat.
+                </p>
+              </div>
 
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="space-y-2">
+                  <Label className="text-sm">Layout</Label>
+                  <Select
+                    value={stream.ratio}
+                    onValueChange={(v) => onUpdate(stream.id, { ratio: v as "mobile" | "desktop" })}
+                    disabled={isActive}
+                  >
+                    <SelectTrigger data-testid={`select-ratio-${stream.id}`}>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="mobile">
+                        <span className="flex items-center gap-2"><Smartphone className="w-3 h-3" /> Mobile</span>
+                      </SelectItem>
+                      <SelectItem value="desktop">
+                        <span className="flex items-center gap-2"><Monitor className="w-3 h-3" /> Desktop</span>
+                      </SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {!isActive ? (
-            <Button
-              onClick={() => onStart(stream.id)}
-              disabled={!canStart(stream)}
-              data-testid={`button-start-${stream.id}`}
-            >
-              <Play className="w-4 h-4 mr-2" />
-              Start
-            </Button>
-          ) : (
-            <>
-              <Button
-                variant="destructive"
-                onClick={() => onStop(stream.id)}
-                data-testid={`button-stop-${stream.id}`}
-              >
-                <Square className="w-4 h-4 mr-2" />
-                Stop
-              </Button>
-              <Button
-                variant="secondary"
-                onClick={() => onRestart(stream.id)}
-                data-testid={`button-restart-${stream.id}`}
-              >
-                <RotateCcw className="w-4 h-4 mr-2" />
-                Restart
-              </Button>
-            </>
-          )}
-          <Button
-            variant="secondary"
-            onClick={() => onToggleMute(stream.id)}
-            data-testid={`button-mute-${stream.id}`}
-          >
-            {stream.muted ? (
-              <><VolumeX className="w-4 h-4 mr-2" /> Muted</>
-            ) : (
-              <><Volume2 className="w-4 h-4 mr-2" /> Audio On</>
-            )}
-          </Button>
-        </div>
+                <div className="space-y-2">
+                  <Label className="text-sm">Quality</Label>
+                  <Select
+                    value={stream.quality}
+                    onValueChange={(v) => onUpdate(stream.id, { quality: v as any })}
+                    disabled={isActive}
+                  >
+                    <SelectTrigger data-testid={`select-quality-${stream.id}`}>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="best">Best</SelectItem>
+                      <SelectItem value="720p">720p</SelectItem>
+                      <SelectItem value="480p">480p</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
 
-        {sourceType === "tiktok" && (
-          <LivePreview streamId={stream.id} tiktokUsername={stream.tiktokUsername} ratio={stream.ratio} />
-        )}
+                <div className="space-y-2">
+                  <Label className="text-sm">FPS</Label>
+                  <Select
+                    value={stream.fps}
+                    onValueChange={(v) => onUpdate(stream.id, { fps: v as any })}
+                    disabled={isActive}
+                  >
+                    <SelectTrigger data-testid={`select-fps-${stream.id}`}>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="20">20 FPS</SelectItem>
+                      <SelectItem value="25">25 FPS</SelectItem>
+                      <SelectItem value="30">30 FPS</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
 
-        <Collapsible open={logsOpen} onOpenChange={setLogsOpen}>
-          <CollapsibleTrigger asChild>
-            <Button variant="ghost" size="sm" className="w-full justify-between text-muted-foreground" data-testid={`button-toggle-logs-${stream.id}`}>
-              <span className="flex items-center gap-2">
-                <Terminal className="w-4 h-4" />
-                Logs
-                {logs.length > 0 && (
-                  <Badge variant="secondary" className="text-xs">{logs.length}</Badge>
-                )}
-              </span>
-              {logsOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-            </Button>
-          </CollapsibleTrigger>
-          <CollapsibleContent className="pt-2">
-            <ScrollArea className="h-48 rounded-md bg-background border p-3 font-mono text-xs" data-testid={`log-area-${stream.id}`}>
-              {logs.length === 0 ? (
-                <p className="text-muted-foreground">No logs yet. Start the stream to see output.</p>
-              ) : (
-                logs.map((line, i) => (
-                  <div key={i} className={`py-0.5 leading-relaxed ${line.includes("ERROR") || line.includes("error") ? "text-red-400" : line.includes("WARN") || line.includes("warning") ? "text-amber-400" : "text-muted-foreground"}`}>
-                    {line}
+                <div className="space-y-2">
+                  <Label className="text-sm">Auto-Restart</Label>
+                  <div className="flex items-center gap-2 h-9">
+                    <Switch
+                      checked={stream.autoRestart}
+                      onCheckedChange={(v) => onUpdate(stream.id, { autoRestart: v })}
+                      data-testid={`switch-autorestart-${stream.id}`}
+                    />
+                    <span className="text-xs text-muted-foreground">{stream.autoRestart ? "On" : "Off"}</span>
                   </div>
-                ))
+                </div>
+              </div>
+            </CollapsibleContent>
+          </Collapsible>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {!isActive ? (
+              <Button
+                onClick={() => onStart(stream.id)}
+                disabled={!canStart(stream)}
+                data-testid={`button-start-${stream.id}`}
+              >
+                <Play className="w-4 h-4 mr-2" />
+                Start
+              </Button>
+            ) : (
+              <>
+                <Button
+                  variant="destructive"
+                  onClick={() => onStop(stream.id)}
+                  data-testid={`button-stop-${stream.id}`}
+                >
+                  <Square className="w-4 h-4 mr-2" />
+                  Stop
+                </Button>
+                <Button
+                  variant="secondary"
+                  onClick={() => onRestart(stream.id)}
+                  data-testid={`button-restart-${stream.id}`}
+                >
+                  <RotateCcw className="w-4 h-4 mr-2" />
+                  Restart
+                </Button>
+              </>
+            )}
+            <Button
+              variant="secondary"
+              onClick={() => onToggleMute(stream.id)}
+              data-testid={`button-mute-${stream.id}`}
+            >
+              {stream.muted ? (
+                <><VolumeX className="w-4 h-4 mr-2" /> Muted</>
+              ) : (
+                <><Volume2 className="w-4 h-4 mr-2" /> Audio On</>
               )}
-              <div ref={logEndRef} />
-            </ScrollArea>
-          </CollapsibleContent>
-        </Collapsible>
-      </CardContent>
-    </Card>
+            </Button>
+          </div>
+
+          {sourceType === "tiktok" && (
+            <LivePreview streamId={stream.id} tiktokUsername={stream.tiktokUsername} ratio={stream.ratio} />
+          )}
+
+          <Collapsible open={logsOpen} onOpenChange={setLogsOpen}>
+            <CollapsibleTrigger asChild>
+              <Button variant="ghost" size="sm" className="w-full justify-between text-muted-foreground" data-testid={`button-toggle-logs-${stream.id}`}>
+                <span className="flex items-center gap-2">
+                  <Terminal className="w-4 h-4" />
+                  Logs
+                  {logs.length > 0 && (
+                    <Badge variant="secondary" className="text-xs">{logs.length}</Badge>
+                  )}
+                </span>
+                {logsOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+              </Button>
+            </CollapsibleTrigger>
+            <CollapsibleContent className="pt-2">
+              <ScrollArea className="h-48 rounded-md bg-background border p-3 font-mono text-xs" data-testid={`log-area-${stream.id}`}>
+                {logs.length === 0 ? (
+                  <p className="text-muted-foreground">No logs yet. Start the stream to see output.</p>
+                ) : (
+                  logs.map((line, i) => (
+                    <div key={i} className={`py-0.5 leading-relaxed ${line.includes("ERROR") || line.includes("error") ? "text-red-400" : line.includes("WARN") || line.includes("warning") ? "text-amber-400" : "text-muted-foreground"}`}>
+                      {line}
+                    </div>
+                  ))
+                )}
+                <div ref={logEndRef} />
+              </ScrollArea>
+            </CollapsibleContent>
+          </Collapsible>
+        </CardContent>
+      </Card>
+    </>
   );
 }

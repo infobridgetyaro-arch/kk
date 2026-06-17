@@ -8,6 +8,7 @@ export const streamConfigSchema = z.object({
   cameraDevice: z.string().default("/dev/video0"),
   youtubeStreamKey: z.string().default(""),
   facebookRtmpUrl: z.string().default(""),
+  youtubeChannelId: z.string().default(""),
   ratio: z.enum(["mobile", "desktop"]).default("mobile"),
   quality: z.enum(["best", "720p", "480p"]).default("best"),
   fps: z.enum(["20", "25", "30"]).default("30"),

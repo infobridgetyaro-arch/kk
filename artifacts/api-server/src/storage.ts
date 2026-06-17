@@ -30,6 +30,7 @@ export class MemStorage implements IStorage {
       cameraDevice: data.cameraDevice || "/dev/video0",
       youtubeStreamKey: data.youtubeStreamKey || "",
       facebookRtmpUrl: data.facebookRtmpUrl || "",
+      youtubeChannelId: data.youtubeChannelId || "",
       ratio: data.ratio || "mobile",
       quality: data.quality || "best",
       fps: data.fps || "30",

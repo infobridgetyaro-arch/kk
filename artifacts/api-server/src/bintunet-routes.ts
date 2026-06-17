@@ -13,6 +13,7 @@ import {
   addWSClient,
 } from "./stream-manager";
 import { getTikTokStreamUrl } from "./tiktok-extractor";
+import { startLiveCountPolling, stopLiveCountPolling, getLiveChatId, fetchLiveChat } from "./youtube-counter";
 
 declare module "express-session" {
   interface SessionData {
@@ -254,8 +255,100 @@ export async function registerBintunetRoutes(
     }
   );
 
+  // Camera view page token — returns a short-lived token for the public camera chat page
+  const cameraTokens = new Map<string, { streamId: string; expires: number }>();
+
+  app.get(
+    "/api/streams/:id/camera-token",
+    requireAuth,
+    (req: Request, res: Response): void => {
+      const streamId = String(req.params.id);
+      const stream = storage.getStream(streamId);
+      if (!stream) {
+        res.status(404).json({ message: "Stream not found" });
+        return;
+      }
+      const token = crypto.randomBytes(12).toString("hex");
+      cameraTokens.set(token, { streamId, expires: Date.now() + 7 * 24 * 60 * 60 * 1000 });
+      const proto =
+        (req.get("x-forwarded-proto") as string | undefined)?.split(",")[0].trim() ||
+        req.protocol;
+      const host = req.get("x-forwarded-host") || req.get("host");
+      res.json({ token, url: `${proto}://${host}/camera/${token}` });
+    }
+  );
+
+  // Public camera chat page data — no auth required (token-based)
+  app.get(
+    "/api/camera/:token",
+    async (req: Request, res: Response): Promise<void> => {
+      const entry = cameraTokens.get(String(req.params.token));
+      if (!entry || Date.now() > entry.expires) {
+        res.status(404).json({ message: "Invalid or expired camera link" });
+        return;
+      }
+      const stream = storage.getStream(entry.streamId);
+      if (!stream) {
+        res.status(404).json({ message: "Stream not found" });
+        return;
+      }
+      res.json({
+        streamId: entry.streamId,
+        youtubeChannelId: stream.youtubeChannelId,
+        status: stream.status,
+        sourceType: stream.sourceType,
+      });
+    }
+  );
+
+  // Live chat fetch endpoint (also public via token for camera page)
+  app.get(
+    "/api/streams/:id/chat",
+    requireAuth,
+    async (req: Request, res: Response): Promise<void> => {
+      const streamId = String(req.params.id);
+      const chatId = getLiveChatId(streamId);
+      if (!chatId) {
+        res.json({ messages: [], hasChat: false });
+        return;
+      }
+      try {
+        const messages = await fetchLiveChat(streamId, chatId);
+        res.json({ messages, hasChat: true });
+      } catch (e: any) {
+        res.status(400).json({ message: e.message });
+      }
+    }
+  );
+
+  // Camera page chat (token-based, no session required)
+  app.get(
+    "/api/camera/:token/chat",
+    async (req: Request, res: Response): Promise<void> => {
+      const entry = cameraTokens.get(String(req.params.token));
+      if (!entry || Date.now() > entry.expires) {
+        res.status(404).json({ message: "Invalid or expired camera link" });
+        return;
+      }
+      const chatId = getLiveChatId(entry.streamId);
+      if (!chatId) {
+        res.json({ messages: [], hasChat: false });
+        return;
+      }
+      try {
+        const messages = await fetchLiveChat(entry.streamId, chatId);
+        res.json({ messages, hasChat: true });
+      } catch (e: any) {
+        res.status(400).json({ message: e.message });
+      }
+    }
+  );
+
   const wss = new WebSocketServer({ server: httpServer, path: "/ws" });
   wss.on("connection", (ws) => {
     addWSClient(ws);
   });
+
+  startLiveCountPolling();
+  httpServer.on("close", stopLiveCountPolling);
 }

@@ -1,28 +1,60 @@
-const liveCountCache = new Map<string, { subs: string; viewers: string; lastFetch: number }>();
+import { storage } from "./storage";
+import { broadcastStream } from "./stream-manager";
+import { logger } from "./lib/logger";
+
+interface ChannelStats {
+  subs: string | null;
+  viewers: string | null;
+  liveChatId: string | null;
+  lastFetch: number;
+}
+
+interface ChatMessage {
+  id: string;
+  authorName: string;
+  authorPhoto: string;
+  text: string;
+  publishedAt: string;
+  isMember: boolean;
+  isModerator: boolean;
+  isOwner: boolean;
+}
+
+const statsCache = new Map<string, ChannelStats>();
+const chatPageTokens = new Map<string, string | null>();
 let pollingInterval: NodeJS.Timeout | null = null;
+let chatInterval: NodeJS.Timeout | null = null;
 
 function formatCount(num: number): string {
-  if (num >= 1000000) return `${(num / 1000000).toFixed(1)}M`;
-  if (num >= 1000) return `${(num / 1000).toFixed(1)}K`;
+  if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(1)}M`;
+  if (num >= 1_000) return `${(num / 1_000).toFixed(1)}K`;
   return String(num);
 }
 
-async function fetchYouTubeStats(channelId: string): Promise<{ subs: string | null; viewers: string | null }> {
+async function fetchChannelStats(channelId: string): Promise<ChannelStats> {
   const apiKey = process.env.GOOGLE_API_KEY;
-  if (!apiKey) return { subs: null, viewers: null };
+  const prev = statsCache.get(channelId);
+
+  if (!apiKey) return { subs: null, viewers: null, liveChatId: null, lastFetch: Date.now() };
+
+  let subs: string | null = prev?.subs ?? null;
+  let viewers: string | null = prev?.viewers ?? null;
+  let liveChatId: string | null = prev?.liveChatId ?? null;
 
   try {
     const chanRes = await fetch(
       `https://www.googleapis.com/youtube/v3/channels?part=statistics&id=${encodeURIComponent(channelId)}&key=${apiKey}`
     );
-    let subs: string | null = null;
     if (chanRes.ok) {
       const data = await chanRes.json() as any;
       const subCount = data.items?.[0]?.statistics?.subscriberCount;
       if (subCount !== undefined) subs = formatCount(parseInt(subCount, 10));
     }
+  } catch (e) {
+    logger.warn({ channelId, err: e }, "Failed to fetch subscriber count");
+  }
 
-    let viewers: string | null = null;
+  try {
     const searchRes = await fetch(
       `https://www.googleapis.com/youtube/v3/search?part=id&channelId=${encodeURIComponent(channelId)}&eventType=live&type=video&key=${apiKey}`
     );
@@ -35,34 +67,132 @@ async function fetchYouTubeStats(channelId: string): Promise<{ subs: string | nu
         );
         if (vidRes.ok) {
           const vidData = await vidRes.json() as any;
-          const concurrent = vidData.items?.[0]?.liveStreamingDetails?.concurrentViewers;
-          if (concurrent !== undefined) viewers = formatCount(parseInt(concurrent, 10));
+          const details = vidData.items?.[0]?.liveStreamingDetails;
+          if (details?.concurrentViewers !== undefined) {
+            viewers = formatCount(parseInt(details.concurrentViewers, 10));
+          }
+          if (details?.activeLiveChatId) {
+            liveChatId = details.activeLiveChatId;
+          }
         }
+      } else {
+        liveChatId = null;
+        viewers = null;
       }
     }
+  } catch (e) {
+    logger.warn({ channelId, err: e }, "Failed to fetch live viewer count");
+  }
 
-    return { subs, viewers };
-  } catch {
-    return { subs: null, viewers: null };
+  const result: ChannelStats = { subs, viewers, liveChatId, lastFetch: Date.now() };
+  statsCache.set(channelId, result);
+  return result;
+}
+
+export async function fetchLiveChat(streamId: string, chatId: string): Promise<ChatMessage[]> {
+  const apiKey = process.env.GOOGLE_API_KEY;
+  if (!apiKey) return [];
+
+  const pageToken = chatPageTokens.get(chatId) ?? undefined;
+  const url = new URL("https://www.googleapis.com/youtube/v3/liveChat/messages");
+  url.searchParams.set("liveChatId", chatId);
+  url.searchParams.set("part", "snippet,authorDetails");
+  url.searchParams.set("key", apiKey);
+  url.searchParams.set("maxResults", "50");
+  if (pageToken) url.searchParams.set("pageToken", pageToken);
+
+  try {
+    const res = await fetch(url.toString());
+    if (!res.ok) return [];
+    const data = await res.json() as any;
+
+    if (data.nextPageToken) {
+      chatPageTokens.set(chatId, data.nextPageToken);
+    }
+
+    return (data.items ?? []).map((item: any) => ({
+      id: item.id,
+      authorName: item.authorDetails?.displayName ?? "Unknown",
+      authorPhoto: item.authorDetails?.profileImageUrl ?? "",
+      text: item.snippet?.displayMessage ?? "",
+      publishedAt: item.snippet?.publishedAt ?? new Date().toISOString(),
+      isMember: item.authorDetails?.isChatSponsor ?? false,
+      isModerator: item.authorDetails?.isChatModerator ?? false,
+      isOwner: item.authorDetails?.isChatOwner ?? false,
+    }));
+  } catch (e) {
+    logger.warn({ streamId, chatId, err: e }, "Failed to fetch live chat");
+    return [];
   }
 }
 
-export function getLiveCount(streamId: string): string | null {
-  return liveCountCache.get(streamId)?.subs || null;
+export function getLiveStats(streamId: string): { subs: string | null; viewers: string | null } {
+  const stream = storage.getStream(streamId);
+  if (!stream?.youtubeChannelId) return { subs: null, viewers: null };
+  const cached = statsCache.get(stream.youtubeChannelId);
+  return { subs: cached?.subs ?? null, viewers: cached?.viewers ?? null };
 }
 
-export function getLiveViewerCount(streamId: string): string | null {
-  return liveCountCache.get(streamId)?.viewers || null;
+export function getLiveChatId(streamId: string): string | null {
+  const stream = storage.getStream(streamId);
+  if (!stream?.youtubeChannelId) return null;
+  return statsCache.get(stream.youtubeChannelId)?.liveChatId ?? null;
 }
 
 export function startLiveCountPolling() {
   if (pollingInterval) return;
-  pollingInterval = setInterval(() => {}, 9000);
+
+  const poll = async () => {
+    const streams = storage.getStreams();
+    const seen = new Set<string>();
+
+    for (const stream of streams) {
+      if (!stream.youtubeChannelId || seen.has(stream.youtubeChannelId)) continue;
+      seen.add(stream.youtubeChannelId);
+
+      try {
+        const stats = await fetchChannelStats(stream.youtubeChannelId);
+        const streamsForChannel = storage.getStreams().filter(
+          (s) => s.youtubeChannelId === stream.youtubeChannelId
+        );
+        for (const s of streamsForChannel) {
+          broadcastStream(s.id, "stats", {
+            subs: stats.subs,
+            viewers: stats.viewers,
+            hasChat: !!stats.liveChatId,
+          });
+        }
+      } catch (e) {
+        logger.warn({ channelId: stream.youtubeChannelId, err: e }, "Stats poll error");
+      }
+    }
+  };
+
+  poll();
+  pollingInterval = setInterval(poll, 60_000);
+
+  const pollChat = async () => {
+    const streams = storage.getStreams();
+    for (const stream of streams) {
+      if (!stream.youtubeChannelId) continue;
+      const chatId = statsCache.get(stream.youtubeChannelId)?.liveChatId;
+      if (!chatId) continue;
+
+      try {
+        const messages = await fetchLiveChat(stream.id, chatId);
+        if (messages.length > 0) {
+          broadcastStream(stream.id, "chat", messages);
+        }
+      } catch (e) {
+        logger.warn({ streamId: stream.id, err: e }, "Chat poll error");
+      }
+    }
+  };
+
+  chatInterval = setInterval(pollChat, 7_000);
 }
 
 export function stopLiveCountPolling() {
-  if (pollingInterval) {
-    clearInterval(pollingInterval);
-    pollingInterval = null;
-  }
+  if (pollingInterval) { clearInterval(pollingInterval); pollingInterval = null; }
+  if (chatInterval) { clearInterval(chatInterval); chatInterval = null; }
 }

@@ -7,6 +7,7 @@ import { useAuth } from "@/hooks/use-auth";
 import LoginPage from "@/pages/login";
 import Dashboard from "@/pages/dashboard";
 import JoinPage from "@/pages/join";
+import CameraPage from "@/pages/camera";
 import NotFound from "@/pages/not-found";
 import { Loader2 } from "lucide-react";
 
@@ -25,6 +26,10 @@ function AuthenticatedRouter() {
     return <JoinPage />;
   }
 
+  if (window.location.pathname.startsWith("/camera/")) {
+    return <CameraPage />;
+  }
+
   if (!isAuthenticated) {
     return <LoginPage />;
   }
@@ -33,6 +38,7 @@ function AuthenticatedRouter() {
     <Switch>
       <Route path="/" component={Dashboard} />
       <Route path="/join" component={JoinPage} />
+      <Route path="/camera/:token" component={CameraPage} />
       <Route component={NotFound} />
     </Switch>
   );

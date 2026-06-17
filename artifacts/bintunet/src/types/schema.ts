@@ -6,6 +6,7 @@ export type StreamConfig = {
   cameraDevice: string;
   youtubeStreamKey: string;
   facebookRtmpUrl: string;
+  youtubeChannelId: string;
   ratio: "mobile" | "desktop";
   quality: "best" | "720p" | "480p";
   fps: "20" | "25" | "30";
