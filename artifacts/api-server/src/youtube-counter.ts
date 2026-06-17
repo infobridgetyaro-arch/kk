@@ -1,5 +1,5 @@
 import { storage } from "./storage";
-import { broadcastStream } from "./stream-manager";
+import { broadcastStream, updateStreamOverlays } from "./stream-manager";
 import { logger } from "./lib/logger";
 
 interface ChannelStats {
@@ -162,6 +162,8 @@ export function startLiveCountPolling() {
             hasChat: !!stats.liveChatId,
           });
         }
+        // Push live subs/viewers into FFmpeg overlay renderer
+        updateStreamOverlays({ subs: stats.subs, viewers: stats.viewers });
       } catch (e) {
         logger.warn({ channelId: stream.youtubeChannelId, err: e }, "Stats poll error");
       }
@@ -182,6 +184,15 @@ export function startLiveCountPolling() {
         const messages = await fetchLiveChat(stream.id, chatId);
         if (messages.length > 0) {
           broadcastStream(stream.id, "chat", messages);
+          // Push chat messages into FFmpeg overlay renderer
+          updateStreamOverlays({
+            chatBurnMessages: messages.slice(-20).map((m) => ({
+              name: m.authorName,
+              text: m.text,
+              color: m.isModerator ? "#34d399" : m.isMember ? "#a78bfa" : undefined,
+              ts: new Date(m.publishedAt).getTime(),
+            })),
+          });
         }
       } catch (e) {
         logger.warn({ streamId: stream.id, err: e }, "Chat poll error");
