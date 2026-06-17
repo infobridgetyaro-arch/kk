@@ -1,9 +1,8 @@
-import { useState } from "react";
-import { Newspaper, Megaphone, Coffee, MessageSquare, BarChart2, ChevronDown, ChevronUp, Radio } from "lucide-react";
-import { NewsPanel } from "./news-panel";
-import { AdsPanel } from "./ads-panel";
-import { BreakPanel } from "./break-panel";
-import { ChatPanel } from "./chat-panel";
+import { useState, useEffect, useCallback } from "react";
+import {
+  Newspaper, Megaphone, Coffee, MessageSquare, BarChart2,
+  ChevronDown, ChevronUp, Radio, ExternalLink, Play, Square,
+} from "lucide-react";
 import { StatsPanel } from "./stats-panel";
 
 interface ChatMessage {
@@ -33,6 +32,20 @@ interface Stream {
   sourceType: string;
 }
 
+interface BroadcastState {
+  newsActive: boolean;
+  newsText: string;
+  newsStyle: string;
+  adActive: boolean;
+  adText: string;
+  adSub: string;
+  adStyle: string;
+  breakActive: boolean;
+  breakText: string;
+  breakStyle: string;
+  chatStyle: string;
+}
+
 interface ControlRoomProps {
   streams: Stream[];
   streamStats: Record<string, StreamStats>;
@@ -42,16 +55,131 @@ interface ControlRoomProps {
 type Tab = "news" | "ads" | "break" | "chat" | "stats";
 
 const TABS: { id: Tab; label: string; icon: React.ReactNode; accent: string }[] = [
-  { id: "news", label: "News", icon: <Newspaper size={14} />, accent: "#667eea" },
-  { id: "ads", label: "Ads", icon: <Megaphone size={14} />, accent: "#f093fb" },
-  { id: "break", label: "Break", icon: <Coffee size={14} />, accent: "#f59e0b" },
-  { id: "chat", label: "Live Chat", icon: <MessageSquare size={14} />, accent: "#34d399" },
-  { id: "stats", label: "Stats", icon: <BarChart2 size={14} />, accent: "#a78bfa" },
+  { id: "stats",  label: "Stats",     icon: <BarChart2 size={13} />,     accent: "#a78bfa" },
+  { id: "chat",   label: "Chat Style",icon: <MessageSquare size={13} />,  accent: "#34d399" },
+  { id: "news",   label: "News",      icon: <Newspaper size={13} />,      accent: "#667eea" },
+  { id: "ads",    label: "Ads",       icon: <Megaphone size={13} />,      accent: "#f093fb" },
+  { id: "break",  label: "Break",     icon: <Coffee size={13} />,         accent: "#f59e0b" },
 ];
+
+const NEWS_STYLES  = ["Ticker", "Breaking", "Lower Third", "Spotlight", "Crawl"] as const;
+const AD_STYLES    = ["Banner", "Card", "Corner Pop", "Fullscreen", "Strip"] as const;
+const BREAK_STYLES = ["Countdown", "Wave", "Glass", "Neon", "Minimal"] as const;
+const CHAT_STYLES  = ["TV", "Bubble", "Neon", "Glass", "Compact", "Toast"] as const;
+
+async function pushBroadcast(patch: Partial<BroadcastState>) {
+  try {
+    await fetch("/api/broadcast", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify(patch),
+    });
+  } catch {}
+}
+
+function StylePills({ styles, current, accent, onSelect }: {
+  styles: readonly string[];
+  current: string;
+  accent: string;
+  onSelect: (s: string) => void;
+}) {
+  return (
+    <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
+      {styles.map((s) => (
+        <button
+          key={s}
+          onClick={() => onSelect(s)}
+          style={{
+            padding: "3px 10px", borderRadius: 20, fontSize: 11, fontWeight: 600, cursor: "pointer",
+            border: `1px solid ${current === s ? accent : "rgba(255,255,255,0.1)"}`,
+            background: current === s ? `${accent}22` : "transparent",
+            color: current === s ? "#fff" : "rgba(255,255,255,0.45)",
+            transition: "all 0.18s ease",
+          }}
+        >
+          {s}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function TextInput({ value, onChange, placeholder }: { value: string; onChange: (v: string) => void; placeholder: string }) {
+  return (
+    <input
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      placeholder={placeholder}
+      style={{
+        flex: 1, background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.1)",
+        borderRadius: 8, padding: "7px 12px", color: "#fff", fontSize: 12,
+        outline: "none", fontFamily: "inherit",
+      }}
+    />
+  );
+}
+
+function ToggleButton({ active, onActivate, onDeactivate, accent }: {
+  active: boolean;
+  onActivate: () => void;
+  onDeactivate: () => void;
+  accent: string;
+}) {
+  return (
+    <button
+      onClick={() => active ? onDeactivate() : onActivate()}
+      style={{
+        display: "flex", alignItems: "center", gap: 6,
+        padding: "5px 14px", borderRadius: 8, fontSize: 11, fontWeight: 700, cursor: "pointer",
+        border: `1px solid ${active ? "#e53e3e" : accent}`,
+        background: active ? "rgba(229,62,62,0.15)" : `${accent}18`,
+        color: active ? "#fc8181" : "#fff",
+        transition: "all 0.2s ease", flexShrink: 0,
+      }}
+    >
+      {active ? <><Square size={10} /> Stop</> : <><Play size={10} /> Go Live</>}
+    </button>
+  );
+}
+
+function LiveBadge({ label, active, accent }: { label: string; active: boolean; accent: string }) {
+  if (!active) return null;
+  return (
+    <div style={{
+      display: "flex", alignItems: "center", gap: 6,
+      padding: "5px 12px", borderRadius: 8,
+      background: `${accent}15`, border: `1px solid ${accent}40`,
+      animation: "cr-fade-in 0.3s ease",
+    }}>
+      <div style={{ width: 6, height: 6, borderRadius: "50%", background: accent, animation: "cr-pulse 1.2s infinite" }} />
+      <span style={{ color: accent, fontSize: 11, fontWeight: 700 }}>{label} is LIVE on stage</span>
+    </div>
+  );
+}
 
 export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomProps) {
   const [activeTab, setActiveTab] = useState<Tab>("stats");
   const [collapsed, setCollapsed] = useState(false);
+  const [bs, setBs] = useState<BroadcastState>({
+    newsActive: false, newsText: "Welcome to the live stream! Stay tuned for more updates.", newsStyle: "Ticker",
+    adActive: false, adText: "Big Sale — 50% Off Today Only!", adSub: "Use code LIVE at checkout.", adStyle: "Banner",
+    breakActive: false, breakText: "Be right back — taking a short break!", breakStyle: "Countdown",
+    chatStyle: "TV",
+  });
+
+  // Load initial broadcast state from server
+  useEffect(() => {
+    fetch("/api/broadcast", { credentials: "include" })
+      .then((r) => r.json())
+      .then((d) => setBs((prev) => ({ ...prev, ...d })))
+      .catch(() => {});
+  }, []);
+
+  const update = useCallback((patch: Partial<BroadcastState>) => {
+    setBs((prev) => ({ ...prev, ...patch }));
+    pushBroadcast(patch);
+  }, []);
 
   const activeStreams = streams.filter((s) => s.status === "streaming");
   const activeStreamCount = activeStreams.length;
@@ -59,141 +187,248 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
   if (activeStreamCount === 0) return null;
 
   const currentTab = TABS.find((t) => t.id === activeTab)!;
+  const allChatMessages = activeStreams.flatMap((s) => streamChat[s.id] || [])
+    .sort((a, b) => new Date(a.publishedAt).getTime() - new Date(b.publishedAt).getTime());
 
-  const allChatMessages = activeStreams.flatMap((s) => streamChat[s.id] || []).sort((a, b) =>
-    new Date(a.publishedAt).getTime() - new Date(b.publishedAt).getTime()
-  );
-  const primaryActiveStreamId = activeStreams[0]?.id ?? null;
+  const stageUrl = `${window.location.origin}/broadcast`;
 
   return (
     <div style={{
-      borderRadius: 18,
-      background: "linear-gradient(180deg, rgba(12,12,26,0.98) 0%, rgba(17,17,34,0.98) 100%)",
-      border: "1px solid rgba(255,255,255,0.09)",
+      borderRadius: 16,
+      background: "linear-gradient(180deg, rgba(10,10,22,0.98) 0%, rgba(15,15,30,0.98) 100%)",
+      border: "1px solid rgba(255,255,255,0.08)",
       overflow: "hidden",
-      boxShadow: "0 16px 64px rgba(0,0,0,0.6), 0 0 0 1px rgba(255,255,255,0.04) inset",
-      backdropFilter: "blur(24px)",
+      boxShadow: "0 16px 64px rgba(0,0,0,0.5)",
       marginBottom: 8,
     }}>
-      {/* Header bar */}
+      {/* Header */}
       <div style={{
         display: "flex", alignItems: "center", justifyContent: "space-between",
-        padding: "12px 18px",
-        borderBottom: collapsed ? "none" : "1px solid rgba(255,255,255,0.07)",
+        padding: "10px 16px",
+        borderBottom: collapsed ? "none" : "1px solid rgba(255,255,255,0.06)",
         background: "rgba(255,255,255,0.02)",
+        gap: 10, flexWrap: "wrap",
       }}>
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
           <div style={{
-            width: 32, height: 32, borderRadius: 10, flexShrink: 0,
-            background: "linear-gradient(135deg, rgba(229,62,62,0.3), rgba(229,62,62,0.1))",
-            border: "1px solid rgba(229,62,62,0.3)",
+            width: 30, height: 30, borderRadius: 9, flexShrink: 0,
+            background: "rgba(229,62,62,0.2)", border: "1px solid rgba(229,62,62,0.3)",
             display: "flex", alignItems: "center", justifyContent: "center",
           }}>
-            <Radio size={15} style={{ color: "#fc8181" }} />
+            <Radio size={14} style={{ color: "#fc8181" }} />
           </div>
           <div>
-            <div style={{ color: "#fff", fontWeight: 800, fontSize: 13, letterSpacing: "0.01em" }}>
-              Control Room
-            </div>
-            <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 1 }}>
-              <div style={{
-                width: 6, height: 6, borderRadius: "50%", background: "#e53e3e",
-                boxShadow: "0 0 6px #e53e3e",
-                animation: "cr-pulse 1.2s infinite",
-              }} />
-              <span style={{ fontSize: 10, color: "rgba(255,255,255,0.45)", fontWeight: 600 }}>
+            <div style={{ color: "#fff", fontWeight: 800, fontSize: 12 }}>Control Room</div>
+            <div style={{ display: "flex", alignItems: "center", gap: 5, marginTop: 1 }}>
+              <div style={{ width: 5, height: 5, borderRadius: "50%", background: "#e53e3e", animation: "cr-pulse 1.2s infinite" }} />
+              <span style={{ fontSize: 10, color: "rgba(255,255,255,0.4)", fontWeight: 600 }}>
                 {activeStreamCount} stream{activeStreamCount !== 1 ? "s" : ""} live
               </span>
             </div>
           </div>
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-          {/* Tab pills in header */}
-          <div style={{ display: "flex", gap: 4 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+          {/* Tab nav */}
+          <div style={{ display: "flex", gap: 3, flexWrap: "wrap" }}>
             {TABS.map((tab) => (
               <button
                 key={tab.id}
                 onClick={() => { setActiveTab(tab.id); setCollapsed(false); }}
-                title={tab.label}
                 style={{
-                  display: "flex", alignItems: "center", gap: 5,
-                  padding: "5px 10px", borderRadius: 8,
-                  border: `1px solid ${activeTab === tab.id ? tab.accent : "rgba(255,255,255,0.08)"}`,
-                  background: activeTab === tab.id ? `${tab.accent}22` : "transparent",
+                  display: "flex", alignItems: "center", gap: 4,
+                  padding: "4px 9px", borderRadius: 7, fontSize: 11, fontWeight: 600, cursor: "pointer",
+                  border: `1px solid ${activeTab === tab.id ? tab.accent : "rgba(255,255,255,0.07)"}`,
+                  background: activeTab === tab.id ? `${tab.accent}20` : "transparent",
                   color: activeTab === tab.id ? "#fff" : "rgba(255,255,255,0.4)",
-                  fontSize: 11, fontWeight: 600, cursor: "pointer",
                   transition: "all 0.18s ease",
                   whiteSpace: "nowrap",
                 }}
               >
                 <span style={{ color: activeTab === tab.id ? tab.accent : "inherit", display: "flex" }}>{tab.icon}</span>
-                <span className="hidden sm:inline">{tab.label}</span>
+                {tab.label}
               </button>
             ))}
           </div>
+
+          {/* Open stage button */}
+          <a
+            href={stageUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            style={{
+              display: "flex", alignItems: "center", gap: 5,
+              padding: "4px 10px", borderRadius: 7, fontSize: 11, fontWeight: 700,
+              background: "rgba(229,62,62,0.15)", border: "1px solid rgba(229,62,62,0.35)",
+              color: "#fc8181", textDecoration: "none", transition: "all 0.2s ease",
+              whiteSpace: "nowrap",
+            }}
+          >
+            <ExternalLink size={11} />
+            Open Stage
+          </a>
 
           <button
             onClick={() => setCollapsed((v) => !v)}
             style={{
               display: "flex", alignItems: "center", justifyContent: "center",
-              width: 28, height: 28, borderRadius: 8,
-              border: "1px solid rgba(255,255,255,0.08)",
-              background: "rgba(255,255,255,0.04)",
-              color: "rgba(255,255,255,0.5)", cursor: "pointer",
-              transition: "all 0.2s ease",
-              flexShrink: 0,
+              width: 26, height: 26, borderRadius: 7,
+              border: "1px solid rgba(255,255,255,0.07)",
+              background: "rgba(255,255,255,0.03)",
+              color: "rgba(255,255,255,0.4)", cursor: "pointer",
             }}
           >
-            {collapsed ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
+            {collapsed ? <ChevronDown size={13} /> : <ChevronUp size={13} />}
           </button>
         </div>
       </div>
 
       {/* Panel body */}
       {!collapsed && (
-        <div style={{
-          padding: "18px 20px",
-          animation: "cr-slide-down 0.3s cubic-bezier(0.34,1.56,0.64,1) forwards",
-        }}>
-          {/* Tab label */}
-          <div style={{
-            display: "flex", alignItems: "center", gap: 8, marginBottom: 16,
-          }}>
-            <div style={{
-              width: 3, height: 18, borderRadius: 2,
-              background: currentTab.accent,
-              boxShadow: `0 0 8px ${currentTab.accent}`,
-              transition: "background 0.3s ease, box-shadow 0.3s ease",
-            }} />
-            <div style={{ display: "flex", alignItems: "center", gap: 6, color: currentTab.accent }}>
-              {currentTab.icon}
-            </div>
-            <span style={{ fontSize: 13, fontWeight: 700, color: "#fff" }}>{currentTab.label}</span>
-          </div>
+        <div style={{ padding: "16px 18px", animation: "cr-slide-down 0.25s ease forwards" }}>
 
-          {activeTab === "news" && <NewsPanel activeStreamCount={activeStreamCount} />}
-          {activeTab === "ads" && <AdsPanel activeStreamCount={activeStreamCount} />}
-          {activeTab === "break" && <BreakPanel activeStreamCount={activeStreamCount} />}
-          {activeTab === "chat" && (
-            <ChatPanel
-              chatMessages={allChatMessages}
-              activeStreamId={primaryActiveStreamId}
-              activeStreamCount={activeStreamCount}
-            />
-          )}
+          {/* ── STATS ── */}
           {activeTab === "stats" && (
             <StatsPanel streams={activeStreams} streamStats={streamStats} />
           )}
+
+          {/* ── CHAT STYLE ── */}
+          {activeTab === "chat" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+              <div style={{ color: "rgba(255,255,255,0.5)", fontSize: 12, lineHeight: 1.5 }}>
+                Choose how live chat messages appear on the <strong style={{ color: "#fff" }}>Stage</strong> for viewers.
+                Open the Stage page to see it live.
+              </div>
+              <div>
+                <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 8, textTransform: "uppercase", letterSpacing: "0.07em" }}>Chat Style</div>
+                <StylePills
+                  styles={CHAT_STYLES}
+                  current={bs.chatStyle}
+                  accent="#34d399"
+                  onSelect={(s) => update({ chatStyle: s })}
+                />
+              </div>
+              <div style={{ padding: "12px 16px", borderRadius: 10, background: "rgba(52,211,153,0.07)", border: "1px solid rgba(52,211,153,0.2)" }}>
+                <div style={{ fontSize: 11, color: "#34d399", fontWeight: 700, marginBottom: 4 }}>
+                  {bs.chatStyle === "TV" ? "Al Jazeera TV Style" : bs.chatStyle} — Active
+                </div>
+                <div style={{ fontSize: 11, color: "rgba(255,255,255,0.5)", lineHeight: 1.5 }}>
+                  {bs.chatStyle === "TV" && "Messages slide in from the right with a professional TV lower-third look. Auto-expire after 10s."}
+                  {bs.chatStyle === "Bubble" && "iMessage-style bubbles with spring animations."}
+                  {bs.chatStyle === "Neon" && "Glowing neon-colored names on a dark background."}
+                  {bs.chatStyle === "Glass" && "Glassmorphism frosted cards fading in from below."}
+                  {bs.chatStyle === "Compact" && "Dense news-feed list, new messages flash on entry."}
+                  {bs.chatStyle === "Toast" && "Notification toasts stacking from the right, newest on top."}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* ── NEWS ── */}
+          {activeTab === "news" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div style={{ display: "flex", gap: 8 }}>
+                <TextInput value={bs.newsText} onChange={(v) => setBs((p) => ({ ...p, newsText: v }))} placeholder="News headline text..." />
+                <button
+                  onClick={() => pushBroadcast({ newsText: bs.newsText })}
+                  style={{ padding: "7px 14px", borderRadius: 8, background: "rgba(255,255,255,0.08)", border: "1px solid rgba(255,255,255,0.12)", color: "#fff", fontSize: 11, fontWeight: 700, cursor: "pointer" }}
+                >
+                  Update
+                </button>
+              </div>
+              <div>
+                <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 8, textTransform: "uppercase", letterSpacing: "0.07em" }}>Style</div>
+                <StylePills styles={NEWS_STYLES} current={bs.newsStyle} accent="#667eea" onSelect={(s) => update({ newsStyle: s })} />
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                <ToggleButton
+                  active={bs.newsActive}
+                  accent="#667eea"
+                  onActivate={() => update({ newsActive: true })}
+                  onDeactivate={() => update({ newsActive: false })}
+                />
+                <LiveBadge label={`${bs.newsStyle} news`} active={bs.newsActive} accent="#667eea" />
+              </div>
+            </div>
+          )}
+
+          {/* ── ADS ── */}
+          {activeTab === "ads" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <TextInput value={bs.adText} onChange={(v) => setBs((p) => ({ ...p, adText: v }))} placeholder="Ad headline..." />
+                <TextInput value={bs.adSub} onChange={(v) => setBs((p) => ({ ...p, adSub: v }))} placeholder="Ad sub-text..." />
+                <button
+                  onClick={() => pushBroadcast({ adText: bs.adText, adSub: bs.adSub })}
+                  style={{ padding: "7px 14px", borderRadius: 8, background: "rgba(255,255,255,0.08)", border: "1px solid rgba(255,255,255,0.12)", color: "#fff", fontSize: 11, fontWeight: 700, cursor: "pointer" }}
+                >
+                  Update
+                </button>
+              </div>
+              <div>
+                <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 8, textTransform: "uppercase", letterSpacing: "0.07em" }}>Style</div>
+                <StylePills styles={AD_STYLES} current={bs.adStyle} accent="#f093fb" onSelect={(s) => update({ adStyle: s })} />
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                <ToggleButton
+                  active={bs.adActive}
+                  accent="#f093fb"
+                  onActivate={() => update({ adActive: true })}
+                  onDeactivate={() => update({ adActive: false })}
+                />
+                <LiveBadge label={`${bs.adStyle} ad`} active={bs.adActive} accent="#f093fb" />
+              </div>
+            </div>
+          )}
+
+          {/* ── BREAK ── */}
+          {activeTab === "break" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div style={{ display: "flex", gap: 8 }}>
+                <TextInput value={bs.breakText} onChange={(v) => setBs((p) => ({ ...p, breakText: v }))} placeholder="Break message..." />
+                <button
+                  onClick={() => pushBroadcast({ breakText: bs.breakText })}
+                  style={{ padding: "7px 14px", borderRadius: 8, background: "rgba(255,255,255,0.08)", border: "1px solid rgba(255,255,255,0.12)", color: "#fff", fontSize: 11, fontWeight: 700, cursor: "pointer" }}
+                >
+                  Update
+                </button>
+              </div>
+              <div>
+                <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 8, textTransform: "uppercase", letterSpacing: "0.07em" }}>Style</div>
+                <StylePills styles={BREAK_STYLES} current={bs.breakStyle} accent="#f59e0b" onSelect={(s) => update({ breakStyle: s })} />
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                <ToggleButton
+                  active={bs.breakActive}
+                  accent="#f59e0b"
+                  onActivate={() => update({ breakActive: true })}
+                  onDeactivate={() => update({ breakActive: false })}
+                />
+                <LiveBadge label={`${bs.breakStyle} break screen`} active={bs.breakActive} accent="#f59e0b" />
+              </div>
+            </div>
+          )}
+
+          {/* Stage hint */}
+          <div style={{
+            marginTop: 14, padding: "9px 14px", borderRadius: 8,
+            background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.06)",
+            display: "flex", alignItems: "center", gap: 10,
+          }}>
+            <ExternalLink size={12} style={{ color: "rgba(255,255,255,0.3)", flexShrink: 0 }} />
+            <span style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", lineHeight: 1.5 }}>
+              <strong style={{ color: "rgba(255,255,255,0.7)" }}>Stage</strong> is the viewer overlay.
+              Open it in a browser and add it as a <strong style={{ color: "rgba(255,255,255,0.7)" }}>Browser Source</strong> in OBS on top of your stream.
+              Controls here update the stage in real-time.
+            </span>
+          </div>
         </div>
       )}
 
       <style>{`
         @keyframes cr-pulse { 0%,100%{opacity:1;} 50%{opacity:0.3;} }
-        @keyframes cr-slide-down {
-          from { opacity: 0; transform: translateY(-6px); }
-          to { opacity: 1; transform: translateY(0); }
-        }
+        @keyframes cr-slide-down { from{opacity:0;transform:translateY(-5px);} to{opacity:1;transform:translateY(0);} }
+        @keyframes cr-fade-in { from{opacity:0;} to{opacity:1;} }
       `}</style>
     </div>
   );

@@ -11,9 +11,38 @@ import {
   restartStream,
   toggleMute,
   addWSClient,
+  broadcastGlobal,
 } from "./stream-manager";
 import { getTikTokStreamUrl } from "./tiktok-extractor";
 import { startLiveCountPolling, stopLiveCountPolling, getLiveChatId, fetchLiveChat } from "./youtube-counter";
+
+interface BroadcastState {
+  newsActive: boolean;
+  newsText: string;
+  newsStyle: string;
+  adActive: boolean;
+  adText: string;
+  adSub: string;
+  adStyle: string;
+  breakActive: boolean;
+  breakText: string;
+  breakStyle: string;
+  chatStyle: string;
+}
+
+let broadcastState: BroadcastState = {
+  newsActive: false,
+  newsText: "Welcome to the live stream! Stay tuned for more updates.",
+  newsStyle: "Ticker",
+  adActive: false,
+  adText: "Big Sale — 50% Off Today Only!",
+  adSub: "Use code LIVE at checkout.",
+  adStyle: "Banner",
+  breakActive: false,
+  breakText: "Be right back — taking a short break!",
+  breakStyle: "Countdown",
+  chatStyle: "TV",
+};
 
 declare module "express-session" {
   interface SessionData {
@@ -344,9 +373,24 @@ export async function registerBintunetRoutes(
     }
   );
 
+  // ── Broadcast state ─────────────────────────────────────────────────────
+  app.get("/api/broadcast", (_req: Request, res: Response): void => {
+    res.json(broadcastState);
+  });
+
+  app.post("/api/broadcast", requireAuth, (req: Request, res: Response): void => {
+    broadcastState = { ...broadcastState, ...req.body };
+    broadcastGlobal("broadcast", broadcastState);
+    res.json(broadcastState);
+  });
+
   const wss = new WebSocketServer({ server: httpServer, path: "/ws" });
   wss.on("connection", (ws) => {
     addWSClient(ws);
+    // Send current broadcast state to new connections so stage page syncs instantly
+    if (ws.readyState === ws.OPEN) {
+      ws.send(JSON.stringify({ type: "broadcast", streamId: null, data: broadcastState }));
+    }
   });
 
   startLiveCountPolling();

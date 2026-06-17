@@ -8,6 +8,7 @@ import LoginPage from "@/pages/login";
 import Dashboard from "@/pages/dashboard";
 import JoinPage from "@/pages/join";
 import CameraPage from "@/pages/camera";
+import BroadcastPage from "@/pages/broadcast";
 import NotFound from "@/pages/not-found";
 import { Loader2 } from "lucide-react";
 
@@ -30,6 +31,10 @@ function AuthenticatedRouter() {
     return <CameraPage />;
   }
 
+  if (window.location.pathname.startsWith("/broadcast")) {
+    return <BroadcastPage />;
+  }
+
   if (!isAuthenticated) {
     return <LoginPage />;
   }
@@ -39,6 +44,7 @@ function AuthenticatedRouter() {
       <Route path="/" component={Dashboard} />
       <Route path="/join" component={JoinPage} />
       <Route path="/camera/:token" component={CameraPage} />
+      <Route path="/broadcast" component={BroadcastPage} />
       <Route component={NotFound} />
     </Switch>
   );

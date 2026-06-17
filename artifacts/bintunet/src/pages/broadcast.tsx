@@ -1,0 +1,944 @@
+import { useState, useEffect, useRef, useCallback } from "react";
+
+interface BroadcastState {
+  newsActive: boolean;
+  newsText: string;
+  newsStyle: string;
+  adActive: boolean;
+  adText: string;
+  adSub: string;
+  adStyle: string;
+  breakActive: boolean;
+  breakText: string;
+  breakStyle: string;
+  chatStyle: string;
+}
+
+interface ChatMessage {
+  id: string;
+  authorName: string;
+  authorPhoto: string;
+  text: string;
+  publishedAt: string;
+  isMember: boolean;
+  isModerator: boolean;
+  isOwner: boolean;
+}
+
+interface StreamStats {
+  subs: string | null;
+  viewers: string | null;
+}
+
+/* ─── WebSocket hook for the stage (no auth required) ─── */
+function useBroadcastWS() {
+  const wsRef = useRef<WebSocket | null>(null);
+  const [state, setState] = useState<BroadcastState | null>(null);
+  const [chat, setChat] = useState<ChatMessage[]>([]);
+  const [stats, setStats] = useState<StreamStats>({ subs: null, viewers: null });
+  const seenIds = useRef<Set<string>>(new Set());
+
+  const connect = useCallback(() => {
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
+
+    ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === "broadcast" && msg.data) {
+          setState(msg.data as BroadcastState);
+        }
+        if (msg.type === "chat" && Array.isArray(msg.data)) {
+          const msgs = (msg.data as ChatMessage[]).filter((m) => !seenIds.current.has(m.id));
+          msgs.forEach((m) => seenIds.current.add(m.id));
+          if (msgs.length) {
+            setChat((prev) => [...prev, ...msgs].slice(-50));
+          }
+        }
+        if (msg.type === "stats" && msg.data) {
+          setStats({ subs: msg.data.subs ?? null, viewers: msg.data.viewers ?? null });
+        }
+      } catch {}
+    };
+
+    ws.onclose = () => setTimeout(connect, 2000);
+    wsRef.current = ws;
+  }, []);
+
+  useEffect(() => {
+    // Fetch initial broadcast state
+    fetch("/api/broadcast").then((r) => r.json()).then((d) => setState(d)).catch(() => {});
+    connect();
+    return () => wsRef.current?.close();
+  }, [connect]);
+
+  return { state, chat, stats };
+}
+
+/* ─── Helper components ─── */
+
+function Avatar({ msg, size = 34 }: { msg: ChatMessage; size?: number }) {
+  const color = msg.isOwner ? "#f59e0b" : msg.isModerator ? "#6366f1" : msg.isMember ? "#10b981" : "#4b5563";
+  const initials = msg.authorName.split(" ").map((w: string) => w[0]).join("").slice(0, 2).toUpperCase();
+  return msg.authorPhoto ? (
+    <img
+      src={msg.authorPhoto} alt=""
+      style={{ width: size, height: size, borderRadius: "50%", flexShrink: 0, objectFit: "cover" }}
+      onError={(e) => { (e.target as HTMLImageElement).src = ""; }}
+    />
+  ) : (
+    <div style={{
+      width: size, height: size, borderRadius: "50%", flexShrink: 0,
+      background: color, display: "flex", alignItems: "center", justifyContent: "center",
+      fontSize: size * 0.38, fontWeight: 800, color: "#fff",
+    }}>{initials}</div>
+  );
+}
+
+/* ─── Chat styles ─── */
+
+function TVChat({ messages }: { messages: ChatMessage[] }) {
+  // Al Jazeera style: slides in from bottom-right, max 6 visible, auto-expire after 10s
+  const [visible, setVisible] = useState<(ChatMessage & { key: number; entering: boolean })[]>([]);
+  const counterRef = useRef(0);
+
+  useEffect(() => {
+    if (!messages.length) return;
+    const last = messages[messages.length - 1];
+    const key = counterRef.current++;
+    setVisible((prev) => {
+      const already = prev.find((m) => m.id === last.id);
+      if (already) return prev;
+      return [...prev.slice(-5), { ...last, key, entering: true }];
+    });
+    // Mark as entered
+    setTimeout(() => {
+      setVisible((prev) => prev.map((m) => m.key === key ? { ...m, entering: false } : m));
+    }, 50);
+    // Auto-remove after 10s
+    setTimeout(() => {
+      setVisible((prev) => prev.filter((m) => m.key !== key));
+    }, 10000);
+  }, [messages]);
+
+  const accentColor = (msg: ChatMessage) =>
+    msg.isOwner ? "#f59e0b" : msg.isModerator ? "#a78bfa" : msg.isMember ? "#34d399" : "#e53e3e";
+
+  return (
+    <div style={{
+      position: "fixed", bottom: 110, right: 28,
+      display: "flex", flexDirection: "column", gap: 8, alignItems: "flex-end",
+      zIndex: 20, maxWidth: 340,
+    }}>
+      {visible.map((msg) => (
+        <div
+          key={msg.key}
+          style={{
+            background: "rgba(0,0,0,0.88)",
+            backdropFilter: "blur(16px)",
+            border: `1px solid rgba(255,255,255,0.1)`,
+            borderLeft: `3px solid ${accentColor(msg)}`,
+            borderRadius: "10px 10px 10px 10px",
+            padding: "10px 14px",
+            display: "flex", gap: 10, alignItems: "flex-start",
+            minWidth: 200, maxWidth: 340,
+            transform: msg.entering ? "translateX(60px)" : "translateX(0)",
+            opacity: msg.entering ? 0 : 1,
+            transition: "transform 0.4s cubic-bezier(0.34,1.56,0.64,1), opacity 0.3s ease",
+            boxShadow: "0 4px 24px rgba(0,0,0,0.6)",
+          }}
+        >
+          <Avatar msg={msg} size={30} />
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <div style={{
+              fontSize: 11, fontWeight: 800, color: accentColor(msg),
+              marginBottom: 2, display: "flex", alignItems: "center", gap: 5,
+            }}>
+              {msg.authorName}
+              {msg.isOwner && <span style={{ fontSize: 8, background: "#f59e0b", color: "#000", padding: "1px 4px", borderRadius: 3, fontWeight: 900 }}>HOST</span>}
+              {msg.isModerator && !msg.isOwner && <span style={{ fontSize: 8, background: "#6366f1", color: "#fff", padding: "1px 4px", borderRadius: 3, fontWeight: 900 }}>MOD</span>}
+            </div>
+            <div style={{ fontSize: 13, color: "#fff", lineHeight: 1.4, wordBreak: "break-word", fontWeight: 400 }}>
+              {msg.text}
+            </div>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function BubbleChat({ messages }: { messages: ChatMessage[] }) {
+  const visible = messages.slice(-8);
+  return (
+    <div style={{
+      position: "fixed", bottom: 110, right: 24,
+      display: "flex", flexDirection: "column", gap: 6, alignItems: "flex-end",
+      zIndex: 20, maxWidth: 320,
+    }}>
+      {visible.map((msg, i) => (
+        <div key={msg.id} style={{
+          display: "flex", gap: 7, alignItems: "flex-end",
+          animation: "bubble-in 0.35s cubic-bezier(0.34,1.56,0.64,1) forwards",
+        }}>
+          <Avatar msg={msg} size={26} />
+          <div style={{ maxWidth: 240 }}>
+            <div style={{ fontSize: 9, color: "rgba(255,255,255,0.5)", marginBottom: 2, textAlign: "right" }}>{msg.authorName}</div>
+            <div style={{
+              background: "linear-gradient(135deg, #667eea, #764ba2)",
+              borderRadius: "16px 16px 4px 16px",
+              padding: "8px 12px",
+              color: "#fff", fontSize: 13, lineHeight: 1.4,
+              boxShadow: "0 4px 16px rgba(102,126,234,0.4)",
+            }}>
+              {msg.text}
+            </div>
+          </div>
+        </div>
+      ))}
+      <style>{`@keyframes bubble-in { from{opacity:0;transform:scale(0.8) translateY(8px);} to{opacity:1;transform:scale(1) translateY(0);} }`}</style>
+    </div>
+  );
+}
+
+function NeonChat({ messages }: { messages: ChatMessage[] }) {
+  const visible = messages.slice(-10);
+  const cols = ["#00fff0", "#f0f", "#ffe500", "#ff6b6b", "#b8ff3c", "#00b4d8"];
+  return (
+    <div style={{
+      position: "fixed", bottom: 110, right: 24,
+      display: "flex", flexDirection: "column", gap: 4,
+      zIndex: 20, maxWidth: 340,
+      background: "rgba(5,5,16,0.9)", backdropFilter: "blur(12px)",
+      borderRadius: 12, padding: "10px 14px",
+      border: "1px solid rgba(0,255,240,0.15)",
+    }}>
+      {visible.map((msg, i) => {
+        const c = cols[i % cols.length];
+        return (
+          <div key={msg.id} style={{ display: "flex", gap: 7, alignItems: "baseline", animation: "neon-in 0.25s ease" }}>
+            <span style={{ fontSize: 11, fontWeight: 800, color: c, textShadow: `0 0 8px ${c}`, flexShrink: 0 }}>{msg.authorName}:</span>
+            <span style={{ fontSize: 12, color: "rgba(255,255,255,0.85)", wordBreak: "break-word" }}>{msg.text}</span>
+          </div>
+        );
+      })}
+      <style>{`@keyframes neon-in { from{opacity:0;transform:translateX(-6px);} to{opacity:1;transform:translateX(0);} }`}</style>
+    </div>
+  );
+}
+
+function GlassChat({ messages }: { messages: ChatMessage[] }) {
+  const visible = messages.slice(-5);
+  return (
+    <div style={{
+      position: "fixed", bottom: 110, right: 24,
+      display: "flex", flexDirection: "column", gap: 8, alignItems: "flex-end",
+      zIndex: 20, maxWidth: 340,
+    }}>
+      {visible.map((msg) => (
+        <div key={msg.id} style={{
+          background: "rgba(255,255,255,0.08)", backdropFilter: "blur(24px)",
+          border: "1px solid rgba(255,255,255,0.18)", borderRadius: 14,
+          padding: "10px 14px", display: "flex", gap: 10,
+          animation: "glass-in 0.4s cubic-bezier(0.34,1.56,0.64,1)",
+          boxShadow: "0 8px 32px rgba(0,0,0,0.5)",
+        }}>
+          <Avatar msg={msg} size={28} />
+          <div>
+            <div style={{ fontSize: 10, fontWeight: 700, color: "rgba(255,255,255,0.6)", marginBottom: 2 }}>{msg.authorName}</div>
+            <div style={{ fontSize: 13, color: "#fff", wordBreak: "break-word" }}>{msg.text}</div>
+          </div>
+        </div>
+      ))}
+      <style>{`@keyframes glass-in { from{opacity:0;transform:translateY(14px) scale(0.95);} to{opacity:1;transform:translateY(0) scale(1);} }`}</style>
+    </div>
+  );
+}
+
+function CompactChat({ messages }: { messages: ChatMessage[] }) {
+  const visible = messages.slice(-12);
+  return (
+    <div style={{
+      position: "fixed", bottom: 110, right: 24,
+      zIndex: 20, width: 300,
+      background: "rgba(0,0,0,0.82)", backdropFilter: "blur(12px)",
+      borderRadius: 12, overflow: "hidden",
+      border: "1px solid rgba(255,255,255,0.08)",
+    }}>
+      <div style={{ padding: "6px 10px", borderBottom: "1px solid rgba(255,255,255,0.07)", display: "flex", alignItems: "center", gap: 6 }}>
+        <div style={{ width: 6, height: 6, borderRadius: "50%", background: "#e53e3e", animation: "pulse 1.2s infinite" }} />
+        <span style={{ fontSize: 9, color: "rgba(255,255,255,0.5)", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.08em" }}>Live Chat</span>
+        <style>{`@keyframes pulse { 0%,100%{opacity:1;} 50%{opacity:0.3;} }`}</style>
+      </div>
+      {visible.map((msg, i) => (
+        <div key={msg.id} style={{
+          display: "flex", gap: 7, alignItems: "flex-start",
+          padding: "5px 10px",
+          borderBottom: "1px solid rgba(255,255,255,0.04)",
+          background: i % 2 === 0 ? "rgba(255,255,255,0.015)" : "transparent",
+          animation: "compact-in 0.2s ease",
+        }}>
+          <Avatar msg={msg} size={20} />
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <span style={{ fontSize: 10, fontWeight: 800, color: msg.isOwner ? "#f59e0b" : msg.isModerator ? "#a78bfa" : "#6ee7b7", marginRight: 4 }}>{msg.authorName}</span>
+            <span style={{ fontSize: 11, color: "rgba(255,255,255,0.75)", wordBreak: "break-word" }}>{msg.text}</span>
+          </div>
+        </div>
+      ))}
+      <style>{`@keyframes compact-in { from{opacity:0;background:rgba(102,126,234,0.12);} to{opacity:1;} }`}</style>
+    </div>
+  );
+}
+
+function ToastChat({ messages }: { messages: ChatMessage[] }) {
+  const visible = messages.slice(-4);
+  return (
+    <div style={{
+      position: "fixed", bottom: 110, right: 24,
+      display: "flex", flexDirection: "column", gap: 8,
+      zIndex: 20,
+    }}>
+      {visible.map((msg, i) => {
+        const age = visible.length - 1 - i;
+        const accentColor = msg.isOwner ? "#f59e0b" : msg.isModerator ? "#6366f1" : "#e53e3e";
+        return (
+          <div key={msg.id} style={{
+            background: "rgba(15,15,30,0.92)", backdropFilter: "blur(16px)",
+            border: "1px solid rgba(255,255,255,0.1)",
+            borderLeft: `3px solid ${accentColor}`,
+            borderRadius: 10, padding: "9px 14px",
+            display: "flex", gap: 10, alignItems: "center",
+            maxWidth: 320,
+            transform: `scale(${1 - age * 0.03}) translateX(${age * 6}px)`,
+            opacity: 1 - age * 0.2,
+            transition: "all 0.35s ease",
+            animation: i === visible.length - 1 ? "toast-in 0.4s cubic-bezier(0.34,1.56,0.64,1)" : "none",
+            boxShadow: i === visible.length - 1 ? "0 8px 28px rgba(0,0,0,0.6)" : "none",
+          }}>
+            <Avatar msg={msg} size={26} />
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: 10, fontWeight: 800, color: accentColor, marginBottom: 1 }}>{msg.authorName}</div>
+              <div style={{ fontSize: 12, color: "#fff", wordBreak: "break-word", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 230 }}>{msg.text}</div>
+            </div>
+          </div>
+        );
+      })}
+      <style>{`@keyframes toast-in { from{opacity:0;transform:translateX(50px) scale(0.9);} to{opacity:1;transform:translateX(0) scale(1);} }`}</style>
+    </div>
+  );
+}
+
+/* ─── News overlays ─── */
+
+function NewsTicker({ text }: { text: string }) {
+  return (
+    <div style={{
+      position: "fixed", bottom: 0, left: 0, right: 0, zIndex: 30,
+      display: "flex", alignItems: "stretch", height: 48,
+      background: "#000",
+      borderTop: "1px solid rgba(255,255,255,0.1)",
+    }}>
+      <div style={{
+        background: "#cc0001",
+        color: "#fff", fontWeight: 900, fontSize: 12,
+        padding: "0 20px",
+        display: "flex", alignItems: "center", gap: 8,
+        letterSpacing: "0.06em", textTransform: "uppercase",
+        flexShrink: 0,
+        minWidth: 80,
+      }}>
+        <span style={{
+          width: 7, height: 7, borderRadius: "50%", background: "#fff",
+          display: "inline-block", animation: "pulse 1s infinite",
+          boxShadow: "0 0 6px #fff",
+        }} />
+        LIVE
+      </div>
+      <div style={{ flex: 1, overflow: "hidden", position: "relative", display: "flex", alignItems: "center" }}>
+        <div style={{
+          display: "inline-block",
+          whiteSpace: "nowrap",
+          color: "#fff", fontSize: 14, fontWeight: 600,
+          animation: "ticker-scroll 20s linear infinite",
+          paddingLeft: "100%",
+          letterSpacing: "0.01em",
+        }}>
+          {text}&nbsp;&nbsp;&nbsp;•&nbsp;&nbsp;&nbsp;{text}&nbsp;&nbsp;&nbsp;•&nbsp;&nbsp;&nbsp;{text}
+        </div>
+      </div>
+      <style>{`
+        @keyframes ticker-scroll { 0%{transform:translateX(0);} 100%{transform:translateX(-33.33%);} }
+        @keyframes pulse { 0%,100%{opacity:1;} 50%{opacity:0.3;} }
+      `}</style>
+    </div>
+  );
+}
+
+function BreakingNews({ text }: { text: string }) {
+  const [flash, setFlash] = useState(false);
+  useEffect(() => {
+    const t = setInterval(() => setFlash((v) => !v), 700);
+    return () => clearInterval(t);
+  }, []);
+  return (
+    <>
+      <div style={{
+        position: "fixed", bottom: 0, left: 0, right: 0, zIndex: 30,
+        background: flash ? "#9b0000" : "#cc0001",
+        transition: "background 0.4s ease",
+        padding: "10px 0",
+      }}>
+        <div style={{ display: "flex", alignItems: "center", maxWidth: 1200, margin: "0 auto", padding: "0 24px", gap: 16 }}>
+          <div style={{
+            background: "#fff", color: "#cc0001",
+            fontWeight: 900, fontSize: 11,
+            padding: "4px 12px", borderRadius: 4,
+            letterSpacing: "0.1em", textTransform: "uppercase", flexShrink: 0,
+            animation: "breaking-badge 1.4s ease-in-out infinite",
+          }}>
+            ⚡ BREAKING
+          </div>
+          <div style={{ color: "#fff", fontSize: 15, fontWeight: 700, flex: 1 }}>{text}</div>
+          <div style={{ color: "rgba(255,255,255,0.6)", fontSize: 11, flexShrink: 0 }}>
+            {new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+          </div>
+        </div>
+      </div>
+      <style>{`@keyframes breaking-badge { 0%,100%{opacity:1;} 50%{opacity:0.5;} }`}</style>
+    </>
+  );
+}
+
+function LowerThirdNews({ text }: { text: string }) {
+  return (
+    <div style={{
+      position: "fixed", bottom: 60, left: 0, zIndex: 30,
+      animation: "lower-slide 0.5s cubic-bezier(0.34,1.56,0.64,1) forwards",
+    }}>
+      <div style={{ display: "flex", alignItems: "stretch" }}>
+        <div style={{ width: 6, background: "#cc0001", flexShrink: 0 }} />
+        <div style={{
+          background: "rgba(0,0,0,0.9)", backdropFilter: "blur(12px)",
+          padding: "12px 20px",
+        }}>
+          <div style={{ color: "#fff", fontSize: 16, fontWeight: 800, letterSpacing: "0.01em" }}>{text}</div>
+          <div style={{ color: "#cc0001", fontSize: 11, fontWeight: 700, marginTop: 3, textTransform: "uppercase", letterSpacing: "0.08em" }}>
+            BintuNet Live
+          </div>
+        </div>
+      </div>
+      <style>{`@keyframes lower-slide { from{opacity:0;transform:translateY(12px);} to{opacity:1;transform:translateY(0);} }`}</style>
+    </div>
+  );
+}
+
+function SpotlightNews({ text }: { text: string }) {
+  return (
+    <div style={{
+      position: "fixed", inset: 0, zIndex: 30,
+      display: "flex", alignItems: "center", justifyContent: "center",
+      background: "radial-gradient(ellipse at center, rgba(0,0,0,0.4) 0%, rgba(0,0,0,0.8) 100%)",
+      pointerEvents: "none",
+    }}>
+      <div style={{
+        textAlign: "center",
+        animation: "spotlight-pop 0.6s cubic-bezier(0.34,1.56,0.64,1) forwards",
+      }}>
+        <div style={{
+          color: "#fff", fontSize: 32, fontWeight: 900,
+          textShadow: "0 0 40px rgba(204,0,1,0.8), 0 0 80px rgba(204,0,1,0.4)",
+          letterSpacing: "0.02em", maxWidth: 700, lineHeight: 1.2,
+          animation: "spotlight-glow 3s ease-in-out infinite",
+        }}>
+          {text}
+        </div>
+        <div style={{ width: 60, height: 3, background: "#cc0001", margin: "14px auto 0", borderRadius: 2 }} />
+      </div>
+      <style>{`
+        @keyframes spotlight-pop { from{opacity:0;transform:scale(0.9);} to{opacity:1;transform:scale(1);} }
+        @keyframes spotlight-glow { 0%,100%{text-shadow:0 0 30px rgba(204,0,1,0.6);} 50%{text-shadow:0 0 60px rgba(204,0,1,1),0 0 100px rgba(204,0,1,0.4);} }
+      `}</style>
+    </div>
+  );
+}
+
+function CrawlNews({ text }: { text: string }) {
+  const items = text.split("•").map((t) => t.trim()).filter(Boolean);
+  if (!items.length) return <NewsTicker text={text} />;
+  return (
+    <div style={{
+      position: "fixed", bottom: 0, left: 0, right: 0, zIndex: 30,
+      background: "rgba(0,0,0,0.95)",
+      borderTop: "2px solid #cc0001",
+    }}>
+      <div style={{ display: "flex", alignItems: "stretch" }}>
+        <div style={{
+          background: "#cc0001", color: "#fff",
+          fontSize: 10, fontWeight: 900,
+          padding: "0 14px", display: "flex", alignItems: "center",
+          textTransform: "uppercase", letterSpacing: "0.08em",
+          flexShrink: 0,
+        }}>
+          NEWS
+        </div>
+        <div style={{ overflow: "hidden", flex: 1, position: "relative", height: 40 }}>
+          <div style={{
+            display: "flex", gap: 40, alignItems: "center", height: "100%",
+            animation: "crawl-scroll 30s linear infinite",
+            whiteSpace: "nowrap",
+          }}>
+            {[...items, ...items].map((item, i) => (
+              <span key={i} style={{ color: "#fff", fontSize: 13, fontWeight: 500, flexShrink: 0, display: "flex", alignItems: "center", gap: 16 }}>
+                <span style={{ color: "#cc0001", fontWeight: 900 }}>■</span>
+                {item}
+              </span>
+            ))}
+          </div>
+        </div>
+      </div>
+      <style>{`@keyframes crawl-scroll { 0%{transform:translateX(0);} 100%{transform:translateX(-50%);} }`}</style>
+    </div>
+  );
+}
+
+/* ─── Ad overlays ─── */
+
+function BannerAd({ text, sub }: { text: string; sub: string }) {
+  return (
+    <div style={{
+      position: "fixed", top: 0, left: 0, right: 0, zIndex: 40,
+      animation: "slide-down 0.5s cubic-bezier(0.34,1.56,0.64,1)",
+    }}>
+      <div style={{
+        background: "linear-gradient(90deg, #667eea 0%, #764ba2 50%, #f093fb 100%)",
+        padding: "14px 24px",
+        display: "flex", alignItems: "center", justifyContent: "space-between",
+      }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+          <span style={{ background: "rgba(255,255,255,0.2)", color: "#fff", fontSize: 9, fontWeight: 900, padding: "3px 8px", borderRadius: 4, textTransform: "uppercase", letterSpacing: "0.1em" }}>📣 SPONSORED</span>
+          <div>
+            <div style={{ color: "#fff", fontSize: 16, fontWeight: 800 }}>{text}</div>
+            <div style={{ color: "rgba(255,255,255,0.8)", fontSize: 12, marginTop: 1 }}>{sub}</div>
+          </div>
+        </div>
+        <button style={{ background: "#fff", color: "#764ba2", border: "none", borderRadius: 8, padding: "8px 20px", fontWeight: 800, fontSize: 13, cursor: "pointer" }}>Learn More →</button>
+      </div>
+      <style>{`@keyframes slide-down { from{opacity:0;transform:translateY(-100%);} to{opacity:1;transform:translateY(0);} }`}</style>
+    </div>
+  );
+}
+
+function CornerAd({ text }: { text: string }) {
+  return (
+    <div style={{
+      position: "fixed", top: 70, right: 24, zIndex: 40,
+      animation: "corner-pop 0.5s cubic-bezier(0.34,1.56,0.64,1)",
+    }}>
+      <div style={{
+        background: "linear-gradient(135deg, #f6d365, #fda085)",
+        borderRadius: 14, padding: "12px 16px",
+        display: "flex", alignItems: "center", gap: 10,
+        boxShadow: "0 8px 32px rgba(246,211,101,0.45)",
+        animation: "corner-float 3s ease-in-out infinite",
+      }}>
+        <span style={{ fontSize: 22 }}>🎉</span>
+        <div>
+          <div style={{ color: "#fff", fontSize: 13, fontWeight: 800 }}>{text}</div>
+          <div style={{ color: "rgba(255,255,255,0.85)", fontSize: 10 }}>Limited time only</div>
+        </div>
+      </div>
+      <style>{`
+        @keyframes corner-pop { from{opacity:0;transform:scale(0.7) rotate(-8deg);} to{opacity:1;transform:scale(1) rotate(0);} }
+        @keyframes corner-float { 0%,100%{transform:translateY(0);} 50%{transform:translateY(-4px);} }
+      `}</style>
+    </div>
+  );
+}
+
+function FullscreenAd({ text, sub }: { text: string; sub: string }) {
+  return (
+    <div style={{
+      position: "fixed", inset: 0, zIndex: 40,
+      background: "linear-gradient(135deg, #0f0c29, #302b63, #24243e)",
+      display: "flex", alignItems: "center", justifyContent: "center",
+      animation: "fade-in 0.6s ease",
+    }}>
+      <div style={{
+        position: "absolute", top: "20%", left: "15%",
+        width: 300, height: 300, borderRadius: "50%",
+        background: "rgba(102,126,234,0.12)",
+        animation: "orb-float 6s ease-in-out infinite",
+      }} />
+      <div style={{ textAlign: "center", position: "relative", padding: "0 40px" }}>
+        <div style={{ color: "rgba(255,255,255,0.4)", fontSize: 11, letterSpacing: "0.2em", textTransform: "uppercase", marginBottom: 16 }}>— Advertisement —</div>
+        <div style={{ color: "#fff", fontSize: 36, fontWeight: 900, marginBottom: 10, lineHeight: 1.1 }}>{text}</div>
+        <div style={{ color: "rgba(255,255,255,0.65)", fontSize: 15, marginBottom: 28 }}>{sub}</div>
+        <button style={{
+          background: "linear-gradient(90deg, #667eea, #f093fb)",
+          color: "#fff", border: "none", borderRadius: 12,
+          padding: "14px 36px", fontWeight: 800, fontSize: 15, cursor: "pointer",
+          boxShadow: "0 8px 32px rgba(102,126,234,0.45)",
+        }}>Get Started</button>
+      </div>
+      <style>{`
+        @keyframes fade-in { from{opacity:0;} to{opacity:1;} }
+        @keyframes orb-float { 0%,100%{transform:translate(0,0);} 50%{transform:translate(20px,15px);} }
+      `}</style>
+    </div>
+  );
+}
+
+function StripAd({ text }: { text: string }) {
+  return (
+    <div style={{
+      position: "fixed", bottom: 50, left: 0, right: 0, zIndex: 40,
+      animation: "slide-up 0.5s cubic-bezier(0.34,1.56,0.64,1)",
+    }}>
+      <div style={{
+        background: "linear-gradient(90deg, #11998e, #38ef7d)",
+        padding: "12px 24px",
+        display: "flex", alignItems: "center", justifyContent: "space-between",
+        boxShadow: "0 -4px 24px rgba(56,239,125,0.3)",
+      }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <span style={{ fontSize: 20 }}>🛍️</span>
+          <span style={{ color: "#fff", fontWeight: 800, fontSize: 15 }}>{text}</span>
+        </div>
+        <button style={{ background: "rgba(255,255,255,0.25)", color: "#fff", border: "1px solid rgba(255,255,255,0.4)", borderRadius: 8, padding: "6px 16px", fontWeight: 800, fontSize: 12, cursor: "pointer" }}>Tap Here</button>
+      </div>
+      <style>{`@keyframes slide-up { from{opacity:0;transform:translateY(100%);} to{opacity:1;transform:translateY(0);} }`}</style>
+    </div>
+  );
+}
+
+/* ─── Break overlays ─── */
+
+function CountdownBreak({ text, style: bStyle }: { text: string; style: string }) {
+  const [secs, setSecs] = useState(300);
+  useEffect(() => {
+    const t = setInterval(() => setSecs((v) => (v > 0 ? v - 1 : 0)), 1000);
+    return () => clearInterval(t);
+  }, []);
+  const m = Math.floor(secs / 60);
+  const s = secs % 60;
+
+  if (bStyle === "Neon") {
+    return (
+      <div style={{
+        position: "fixed", inset: 0, zIndex: 50, background: "#040408",
+        display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center",
+        animation: "fade-in 0.5s ease",
+      }}>
+        <div style={{
+          fontSize: 80, fontWeight: 900, fontVariantNumeric: "tabular-nums",
+          color: "#00fff0",
+          textShadow: "0 0 20px #00fff0, 0 0 60px #00fff0, 0 0 120px rgba(0,255,240,0.5)",
+          animation: "neon-flicker 4s linear infinite",
+          letterSpacing: "-0.02em",
+        }}>
+          {m}:{s.toString().padStart(2, "0")}
+        </div>
+        <div style={{ color: "#00fff0", fontSize: 16, fontWeight: 700, marginTop: 12, opacity: 0.7, textTransform: "uppercase", letterSpacing: "0.2em" }}>
+          {text}
+        </div>
+        <div style={{ display: "flex", gap: 8, marginTop: 20 }}>
+          {[0,1,2,3,4].map((i) => (
+            <div key={i} style={{ width: 8, height: 8, borderRadius: "50%", background: "#00fff0", boxShadow: "0 0 8px #00fff0", animation: `dot-bounce 1.2s ease-in-out ${i * 0.12}s infinite` }} />
+          ))}
+        </div>
+        <style>{`
+          @keyframes neon-flicker { 0%,19%,21%,23%,25%,54%,56%,100%{opacity:1;} 20%,24%,55%{opacity:0.6;} }
+          @keyframes dot-bounce { 0%,80%,100%{transform:scale(0.8);opacity:0.4;} 40%{transform:scale(1.2);opacity:1;} }
+          @keyframes fade-in { from{opacity:0;} to{opacity:1;} }
+        `}</style>
+      </div>
+    );
+  }
+
+  if (bStyle === "Glass") {
+    return (
+      <div style={{
+        position: "fixed", inset: 0, zIndex: 50,
+        background: "linear-gradient(135deg, #4158d0 0%, #c850c0 46%, #ffcc70 100%)",
+        display: "flex", alignItems: "center", justifyContent: "center",
+        animation: "fade-in 0.5s ease",
+      }}>
+        <div style={{
+          background: "rgba(0,0,0,0.5)", backdropFilter: "blur(32px)",
+          border: "1px solid rgba(255,255,255,0.2)", borderRadius: 24,
+          padding: "48px 64px", textAlign: "center",
+        }}>
+          <div style={{ fontSize: 20, marginBottom: 16 }}>☕</div>
+          <div style={{ fontSize: 72, fontWeight: 900, color: "#fff", marginBottom: 8, fontVariantNumeric: "tabular-nums" }}>
+            {m}:{s.toString().padStart(2, "0")}
+          </div>
+          <div style={{ color: "rgba(255,255,255,0.75)", fontSize: 16 }}>{text}</div>
+        </div>
+        <style>{`@keyframes fade-in { from{opacity:0;} to{opacity:1;} }`}</style>
+      </div>
+    );
+  }
+
+  if (bStyle === "Wave") {
+    return (
+      <div style={{
+        position: "fixed", inset: 0, zIndex: 50,
+        background: "linear-gradient(180deg, #0f2027, #203a43, #2c5364)",
+        display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center",
+        overflow: "hidden", animation: "fade-in 0.5s ease",
+      }}>
+        {[0,1,2].map((i) => (
+          <div key={i} style={{
+            position: "absolute", bottom: -30, left: "-10%", right: "-10%",
+            height: 80, borderRadius: "50%",
+            background: `rgba(44,83,100,${0.7 - i * 0.2})`,
+            animation: `wave ${2.5 + i * 0.6}s ease-in-out ${i * 0.3}s infinite`,
+          }} />
+        ))}
+        <div style={{ position: "relative", textAlign: "center" }}>
+          <div style={{ fontSize: 80, fontWeight: 900, color: "#fff", fontVariantNumeric: "tabular-nums" }}>
+            {m}:{s.toString().padStart(2, "0")}
+          </div>
+          <div style={{ color: "rgba(255,255,255,0.65)", fontSize: 16, marginTop: 8 }}>{text}</div>
+        </div>
+        <style>{`
+          @keyframes wave { 0%,100%{transform:translateY(0) scaleX(1);} 50%{transform:translateY(-18px) scaleX(1.05);} }
+          @keyframes fade-in { from{opacity:0;} to{opacity:1;} }
+        `}</style>
+      </div>
+    );
+  }
+
+  if (bStyle === "Minimal") {
+    return (
+      <div style={{
+        position: "fixed", inset: 0, zIndex: 50,
+        background: "#0a0a12",
+        display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 16,
+        animation: "fade-in 0.5s ease",
+      }}>
+        <div style={{ width: 60, height: 60, borderRadius: 16, background: "rgba(255,255,255,0.06)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 28, animation: "slow-spin 8s linear infinite" }}>
+          ☕
+        </div>
+        <div style={{ fontSize: 72, fontWeight: 900, color: "#fff", fontVariantNumeric: "tabular-nums" }}>
+          {m}:{s.toString().padStart(2, "0")}
+        </div>
+        <div style={{ color: "rgba(255,255,255,0.45)", fontSize: 15 }}>{text}</div>
+        <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
+          {[0,1,2].map((i) => (
+            <div key={i} style={{ width: 6, height: 6, borderRadius: "50%", background: "rgba(255,255,255,0.4)", animation: `dot-bounce 1.2s ease-in-out ${i * 0.2}s infinite` }} />
+          ))}
+        </div>
+        <style>{`
+          @keyframes slow-spin { from{transform:rotate(0);} to{transform:rotate(360deg);} }
+          @keyframes dot-bounce { 0%,80%,100%{transform:translateY(0);opacity:0.4;} 40%{transform:translateY(-6px);opacity:1;} }
+          @keyframes fade-in { from{opacity:0;} to{opacity:1;} }
+        `}</style>
+      </div>
+    );
+  }
+
+  // Default (Countdown)
+  return (
+    <div style={{
+      position: "fixed", inset: 0, zIndex: 50,
+      background: "linear-gradient(135deg, #0f0c29, #302b63)",
+      display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center",
+      animation: "fade-in 0.5s ease",
+    }}>
+      <div style={{ color: "rgba(255,255,255,0.5)", fontSize: 12, letterSpacing: "0.2em", textTransform: "uppercase", marginBottom: 16 }}>Taking a short break</div>
+      <div style={{ fontSize: 90, fontWeight: 900, color: "#fff", fontVariantNumeric: "tabular-nums", textShadow: "0 0 60px rgba(102,126,234,0.5)", letterSpacing: "-0.02em" }}>
+        {m}:{s.toString().padStart(2, "0")}
+      </div>
+      <div style={{ color: "rgba(255,255,255,0.6)", fontSize: 16, marginTop: 14 }}>{text}</div>
+      <div style={{ marginTop: 24, width: 200, background: "rgba(255,255,255,0.1)", borderRadius: 100, height: 4, overflow: "hidden" }}>
+        <div style={{ height: "100%", borderRadius: 100, background: "linear-gradient(90deg,#667eea,#a78bfa)", width: `${(secs / 300) * 100}%`, transition: "width 1s linear" }} />
+      </div>
+      <style>{`@keyframes fade-in { from{opacity:0;} to{opacity:1;} }`}</style>
+    </div>
+  );
+}
+
+/* ─── Stats bar ─── */
+
+function StatsBar({ subs, viewers }: { subs: string | null; viewers: string | null }) {
+  if (!subs && !viewers) return null;
+  return (
+    <div style={{
+      position: "fixed", top: 16, left: 16, zIndex: 20,
+      display: "flex", gap: 8,
+    }}>
+      <div style={{
+        background: "rgba(0,0,0,0.82)", backdropFilter: "blur(12px)",
+        border: "1px solid rgba(255,255,255,0.1)",
+        borderRadius: 10, padding: "6px 14px",
+        display: "flex", alignItems: "center", gap: 8,
+      }}>
+        <div style={{ width: 7, height: 7, borderRadius: "50%", background: "#e53e3e", boxShadow: "0 0 6px #e53e3e", animation: "pulse 1.2s infinite" }} />
+        <span style={{ color: "#fff", fontSize: 11, fontWeight: 800, letterSpacing: "0.04em" }}>LIVE</span>
+        <style>{`@keyframes pulse { 0%,100%{opacity:1;} 50%{opacity:0.3;} }`}</style>
+      </div>
+      {subs && (
+        <div style={{
+          background: "rgba(0,0,0,0.82)", backdropFilter: "blur(12px)",
+          border: "1px solid rgba(167,139,250,0.25)", borderRadius: 10,
+          padding: "6px 14px", display: "flex", alignItems: "center", gap: 6,
+        }}>
+          <span style={{ color: "#a78bfa", fontSize: 13, fontWeight: 900 }}>{subs}</span>
+          <span style={{ color: "rgba(255,255,255,0.5)", fontSize: 10 }}>subs</span>
+        </div>
+      )}
+      {viewers && (
+        <div style={{
+          background: "rgba(0,0,0,0.82)", backdropFilter: "blur(12px)",
+          border: "1px solid rgba(52,211,153,0.25)", borderRadius: 10,
+          padding: "6px 14px", display: "flex", alignItems: "center", gap: 6,
+        }}>
+          <span style={{ color: "#34d399", fontSize: 13, fontWeight: 900 }}>{viewers}</span>
+          <span style={{ color: "rgba(255,255,255,0.5)", fontSize: 10 }}>viewers</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ─── Stage idle screen ─── */
+
+function StageIdle({ connected }: { connected: boolean }) {
+  return (
+    <div style={{
+      position: "fixed", inset: 0,
+      background: "#0a0a12",
+      display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center",
+      gap: 16,
+    }}>
+      {/* Animated concentric rings */}
+      {[160, 120, 80].map((size, i) => (
+        <div key={i} style={{
+          position: "absolute",
+          width: size, height: size, borderRadius: "50%",
+          border: `1px solid rgba(229,62,62,${0.08 + i * 0.05})`,
+          animation: `idle-ring ${3 + i * 0.8}s ease-in-out ${i * 0.3}s infinite`,
+        }} />
+      ))}
+      <div style={{
+        width: 64, height: 64, borderRadius: 20,
+        background: "rgba(229,62,62,0.12)", border: "1px solid rgba(229,62,62,0.3)",
+        display: "flex", alignItems: "center", justifyContent: "center",
+        animation: "idle-pulse 2.4s ease-in-out infinite",
+        position: "relative", zIndex: 1,
+      }}>
+        <div style={{ fontSize: 26 }}>📡</div>
+      </div>
+      <div style={{ textAlign: "center", position: "relative", zIndex: 1 }}>
+        <div style={{ color: "#fff", fontSize: 18, fontWeight: 800, marginBottom: 4 }}>
+          BintuNet Stage
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: 7, justifyContent: "center" }}>
+          <div style={{
+            width: 7, height: 7, borderRadius: "50%",
+            background: connected ? "#34d399" : "#f59e0b",
+            boxShadow: connected ? "0 0 8px #34d399" : "0 0 8px #f59e0b",
+            animation: "idle-pulse 1.4s infinite",
+          }} />
+          <span style={{ color: "rgba(255,255,255,0.5)", fontSize: 13 }}>
+            {connected ? "Connected — waiting for overlays" : "Connecting to Control Room…"}
+          </span>
+        </div>
+      </div>
+      <div style={{
+        position: "relative", zIndex: 1,
+        marginTop: 8, padding: "8px 18px", borderRadius: 10,
+        background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.07)",
+        color: "rgba(255,255,255,0.3)", fontSize: 11, lineHeight: 1.6, textAlign: "center", maxWidth: 360,
+      }}>
+        Add this page as a <strong style={{ color: "rgba(255,255,255,0.55)" }}>Browser Source</strong> in OBS.<br />
+        Controls in the dashboard will push overlays here in real-time.
+      </div>
+      <style>{`
+        @keyframes idle-ring { 0%,100%{transform:scale(1);opacity:0.6;} 50%{transform:scale(1.08);opacity:1;} }
+        @keyframes idle-pulse { 0%,100%{opacity:1;} 50%{opacity:0.4;} }
+      `}</style>
+    </div>
+  );
+}
+
+/* ─── Main broadcast page ─── */
+
+export default function BroadcastPage() {
+  const { state, chat, stats } = useBroadcastWS();
+  const [connected, setConnected] = useState(false);
+
+  // Track connection status
+  useEffect(() => {
+    if (state !== null) setConnected(true);
+  }, [state]);
+
+  const hasOverlay = state?.newsActive || state?.adActive || state?.breakActive;
+
+  // Transparent bg so it can be used as OBS browser source over a video
+  return (
+    <div style={{
+      position: "fixed", inset: 0,
+      background: hasOverlay ? "transparent" : "transparent",
+      fontFamily: "'Inter', 'Helvetica Neue', Arial, sans-serif",
+      overflow: "hidden",
+    }}>
+      {/* Show idle screen only when no overlays are active and no chat yet */}
+      {!hasOverlay && chat.length === 0 && <StageIdle connected={connected} />}
+      {/* Stats bar top-left */}
+      <StatsBar subs={stats.subs} viewers={stats.viewers} />
+
+      {/* Chat messages */}
+      {state && !state.breakActive && !state.adActive && (() => {
+        switch (state.chatStyle) {
+          case "TV": return <TVChat messages={chat} />;
+          case "Bubble": return <BubbleChat messages={chat} />;
+          case "Neon": return <NeonChat messages={chat} />;
+          case "Glass": return <GlassChat messages={chat} />;
+          case "Compact": return <CompactChat messages={chat} />;
+          case "Toast": return <ToastChat messages={chat} />;
+          default: return <TVChat messages={chat} />;
+        }
+      })()}
+
+      {/* News overlay */}
+      {state?.newsActive && !state.breakActive && !state.adActive && (() => {
+        switch (state.newsStyle) {
+          case "Ticker": return <NewsTicker text={state.newsText} />;
+          case "Breaking": return <BreakingNews text={state.newsText} />;
+          case "Lower Third": return <LowerThirdNews text={state.newsText} />;
+          case "Spotlight": return <SpotlightNews text={state.newsText} />;
+          case "Crawl": return <CrawlNews text={state.newsText} />;
+          default: return <NewsTicker text={state.newsText} />;
+        }
+      })()}
+
+      {/* Ad overlay */}
+      {state?.adActive && !state.breakActive && (() => {
+        switch (state.adStyle) {
+          case "Banner": return <BannerAd text={state.adText} sub={state.adSub} />;
+          case "Corner Pop": return <CornerAd text={state.adText} />;
+          case "Fullscreen": return <FullscreenAd text={state.adText} sub={state.adSub} />;
+          case "Strip": return <StripAd text={state.adText} />;
+          case "Card": return <FullscreenAd text={state.adText} sub={state.adSub} />;
+          default: return <BannerAd text={state.adText} sub={state.adSub} />;
+        }
+      })()}
+
+      {/* Break overlay — highest priority */}
+      {state?.breakActive && (
+        <CountdownBreak text={state.breakText} style={state.breakStyle} />
+      )}
+
+      {/* Watermark */}
+      <div style={{
+        position: "fixed", bottom: state?.newsActive ? 56 : 8, right: 8,
+        color: "rgba(255,255,255,0.25)", fontSize: 9, fontWeight: 600,
+        letterSpacing: "0.08em", pointerEvents: "none",
+      }}>
+        BintuNet Stage
+      </div>
+    </div>
+  );
+}
