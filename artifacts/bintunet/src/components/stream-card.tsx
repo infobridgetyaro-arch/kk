@@ -243,7 +243,6 @@ export function StreamCard({
   const config = statusConfig[stream.status];
   const sourceType = stream.sourceType || "tiktok";
   const SourceIcon = sourceTypeConfig[sourceType].icon;
-  const apiKeyMissing = !process.env.GOOGLE_API_KEY; // will always be false client-side; widget handles it
 
   useEffect(() => {
     if (logsOpen && logEndRef.current) {
@@ -262,7 +261,6 @@ export function StreamCard({
           viewers={stats?.viewers ?? null}
           hasChat={stats?.hasChat ?? false}
           chatMessages={chatMessages}
-          apiKeyMissing={false}
           channelId={stream.youtubeChannelId}
         />
       )}

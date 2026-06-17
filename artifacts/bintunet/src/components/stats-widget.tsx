@@ -18,7 +18,6 @@ interface StatsWidgetProps {
   viewers: string | null;
   hasChat: boolean;
   chatMessages: ChatMessage[];
-  apiKeyMissing: boolean;
   channelId: string;
 }
 
@@ -28,7 +27,6 @@ export function StatsWidget({
   viewers,
   hasChat,
   chatMessages,
-  apiKeyMissing,
   channelId,
 }: StatsWidgetProps) {
   const [pos, setPos] = useState({ x: 16, y: 80 });
@@ -122,11 +120,7 @@ export function StatsWidget({
 
         {!minimized && (
           <>
-            {apiKeyMissing ? (
-              <div style={{ padding: "12px 14px", fontSize: 11, color: "rgba(255,255,255,0.4)", lineHeight: 1.5 }}>
-                No API key configured. Add a GOOGLE_API_KEY secret to enable stats.
-              </div>
-            ) : !hasStats ? (
+            {!hasStats ? (
               <div style={{ padding: "12px 14px", display: "flex", alignItems: "center", gap: 8 }}>
                 <div style={{ width: 8, height: 8, borderRadius: "50%", background: "#6366f1", animation: "pulse 2s infinite" }} />
                 <span style={{ fontSize: 11, color: "rgba(255,255,255,0.4)" }}>Fetching stats…</span>
