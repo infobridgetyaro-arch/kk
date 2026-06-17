@@ -1,3 +1,5 @@
 - [BintuNet port](bintunet-port.md) — no OpenAPI/DB; direct fetch + in-memory; WebSocket needs `/ws` in artifact.toml paths.
 - [Overlay removed](overlay-removed.md) — all overlay code was fully stripped; StreamConfig is now a lean 13-field type with no overlay fields.
 - [Canvas overlay burn-in](canvas-overlay.md) — overlays burn into FFmpeg via @napi-rs/canvas PNG pipe on fd 3; must mark @napi-rs/canvas external in build.mjs.
+- [TikTok dual-extractor](tiktok-extractor.md) — streamlink first, yt-dlp auto-fallback; both must return "NOT_LIVE" sentinel for "not live" errors vs generic failures.
+- [Overlay desktop-mobile positions](overlay-positions.md) — OverlayRenderer takes isVertical param; pos() helper picks mobile*Position fields for portrait streams; BroadcastState carries both sets.

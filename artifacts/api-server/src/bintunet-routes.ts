@@ -43,6 +43,17 @@ interface BroadcastState {
   chatBurnActive: boolean;
   chatBurnStyle: string;
   chatBurnPosition: OverlayPosition;
+  // Background gradient
+  bgGradientActive: boolean;
+  bgGradient1: string;
+  bgGradient2: string;
+  bgGradientOpacity: number;
+  // Mobile (portrait) position overrides
+  mobileStatsPosition: OverlayPosition;
+  mobileSubsPosition: OverlayPosition;
+  mobileChatBurnPosition: OverlayPosition;
+  mobileNewsPosition: OverlayPosition;
+  mobileAdPosition: OverlayPosition;
 }
 
 let broadcastState: BroadcastState = {
@@ -63,11 +74,20 @@ let broadcastState: BroadcastState = {
   statsPosition: { x: 2, y: 2 },
   subsOverlayActive: false,
   subsStyle: "HUD",
-  subsPosition: { x: 88, y: 2 },
+  subsPosition: { x: 72, y: 2 },
   subsGoal: 1000000,
   chatBurnActive: false,
   chatBurnStyle: "Bubble",
   chatBurnPosition: { x: 2, y: 62 },
+  bgGradientActive: false,
+  bgGradient1: "#0f0c29",
+  bgGradient2: "#302b63",
+  bgGradientOpacity: 0.55,
+  mobileStatsPosition: { x: 2, y: 2 },
+  mobileSubsPosition: { x: 60, y: 2 },
+  mobileChatBurnPosition: { x: 2, y: 55 },
+  mobileNewsPosition: { x: 0, y: 92 },
+  mobileAdPosition: { x: 0, y: 0 },
 };
 
 declare module "express-session" {
@@ -408,27 +428,36 @@ export async function registerBintunetRoutes(
     broadcastGlobal("broadcast", broadcastState);
     // Push to all active FFmpeg overlay renderers immediately
     updateStreamOverlays({
-      newsActive:        broadcastState.newsActive,
-      newsText:          broadcastState.newsText,
-      newsStyle:         broadcastState.newsStyle,
-      newsPosition:      broadcastState.newsPosition,
-      adActive:          broadcastState.adActive,
-      adText:            broadcastState.adText,
-      adSub:             broadcastState.adSub,
-      adStyle:           broadcastState.adStyle,
-      adPosition:        broadcastState.adPosition,
-      breakActive:       broadcastState.breakActive,
-      breakText:         broadcastState.breakText,
-      breakStyle:        broadcastState.breakStyle,
-      statsActive:       broadcastState.statsActive,
-      statsPosition:     broadcastState.statsPosition,
-      subsOverlayActive: broadcastState.subsOverlayActive,
-      subsStyle:         broadcastState.subsStyle,
-      subsPosition:      broadcastState.subsPosition,
-      subsGoal:          broadcastState.subsGoal,
-      chatBurnActive:    broadcastState.chatBurnActive,
-      chatBurnStyle:     broadcastState.chatBurnStyle,
-      chatBurnPosition:  broadcastState.chatBurnPosition,
+      newsActive:            broadcastState.newsActive,
+      newsText:              broadcastState.newsText,
+      newsStyle:             broadcastState.newsStyle,
+      newsPosition:          broadcastState.newsPosition,
+      adActive:              broadcastState.adActive,
+      adText:                broadcastState.adText,
+      adSub:                 broadcastState.adSub,
+      adStyle:               broadcastState.adStyle,
+      adPosition:            broadcastState.adPosition,
+      breakActive:           broadcastState.breakActive,
+      breakText:             broadcastState.breakText,
+      breakStyle:            broadcastState.breakStyle,
+      statsActive:           broadcastState.statsActive,
+      statsPosition:         broadcastState.statsPosition,
+      subsOverlayActive:     broadcastState.subsOverlayActive,
+      subsStyle:             broadcastState.subsStyle,
+      subsPosition:          broadcastState.subsPosition,
+      subsGoal:              broadcastState.subsGoal,
+      chatBurnActive:        broadcastState.chatBurnActive,
+      chatBurnStyle:         broadcastState.chatBurnStyle,
+      chatBurnPosition:      broadcastState.chatBurnPosition,
+      bgGradientActive:      broadcastState.bgGradientActive,
+      bgGradient1:           broadcastState.bgGradient1,
+      bgGradient2:           broadcastState.bgGradient2,
+      bgGradientOpacity:     broadcastState.bgGradientOpacity,
+      mobileStatsPosition:   broadcastState.mobileStatsPosition,
+      mobileSubsPosition:    broadcastState.mobileSubsPosition,
+      mobileChatBurnPosition: broadcastState.mobileChatBurnPosition,
+      mobileNewsPosition:    broadcastState.mobileNewsPosition,
+      mobileAdPosition:      broadcastState.mobileAdPosition,
     });
     res.json(broadcastState);
   });

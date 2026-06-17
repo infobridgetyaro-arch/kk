@@ -307,7 +307,7 @@ export async function startStream(streamId: string) {
     const isVertical = stream.ratio === "mobile";
     const overlayW = isVertical ? 480 : 854;
     const overlayH = isVertical ? 854 : 480;
-    const renderer = new OverlayRenderer(overlayW, overlayH, currentOverlayState);
+    const renderer = new OverlayRenderer(overlayW, overlayH, currentOverlayState, isVertical);
     renderer.start(10);
 
     const overlayPipe = ffmpegProc.stdio[3] as NodeJS.WritableStream;

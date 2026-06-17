@@ -1,7 +1,8 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import {
   Newspaper, Megaphone, Coffee, MessageSquare, BarChart2, Users,
-  ChevronDown, ChevronUp, Radio, ExternalLink, Play, Square,
+  ChevronDown, ChevronUp, Radio, ExternalLink, Play, Square, Image,
+  Monitor, Smartphone,
 } from "lucide-react";
 import { StatsPanel } from "./stats-panel";
 
@@ -60,6 +61,17 @@ interface BroadcastState {
   chatBurnActive: boolean;
   chatBurnStyle: string;
   chatBurnPosition: OverlayPosition;
+  // Background gradient
+  bgGradientActive: boolean;
+  bgGradient1: string;
+  bgGradient2: string;
+  bgGradientOpacity: number;
+  // Mobile position overrides
+  mobileStatsPosition: OverlayPosition;
+  mobileSubsPosition: OverlayPosition;
+  mobileChatBurnPosition: OverlayPosition;
+  mobileNewsPosition: OverlayPosition;
+  mobileAdPosition: OverlayPosition;
 }
 
 interface ControlRoomProps {
@@ -68,7 +80,8 @@ interface ControlRoomProps {
   streamChat: Record<string, ChatMessage[]>;
 }
 
-type Tab = "news" | "ads" | "break" | "chat" | "stats" | "subs";
+type Tab = "news" | "ads" | "break" | "chat" | "stats" | "subs" | "bg";
+type EditMode = "desktop" | "mobile";
 
 const TABS: { id: Tab; label: string; icon: React.ReactNode; accent: string }[] = [
   { id: "stats",  label: "Stats",     icon: <BarChart2 size={13} />,     accent: "#a78bfa" },
@@ -77,6 +90,7 @@ const TABS: { id: Tab; label: string; icon: React.ReactNode; accent: string }[] 
   { id: "news",   label: "News",      icon: <Newspaper size={13} />,     accent: "#667eea" },
   { id: "ads",    label: "Ads",       icon: <Megaphone size={13} />,     accent: "#f093fb" },
   { id: "break",  label: "Break",     icon: <Coffee size={13} />,        accent: "#f59e0b" },
+  { id: "bg",     label: "BG",        icon: <Image size={13} />,         accent: "#fb7185" },
 ];
 
 const NEWS_STYLES       = ["Ticker", "Breaking", "Lower Third", "Spotlight", "Crawl"] as const;
@@ -187,6 +201,30 @@ function PositionSliders({ pos, onChange, label, accent }: {
   );
 }
 
+function EditModeToggle({ mode, onChange }: { mode: EditMode; onChange: (m: EditMode) => void }) {
+  return (
+    <div style={{ display: "flex", gap: 3, padding: "3px", borderRadius: 9, background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.06)" }}>
+      {(["desktop", "mobile"] as const).map((m) => (
+        <button
+          key={m}
+          onClick={() => onChange(m)}
+          style={{
+            display: "flex", alignItems: "center", gap: 4,
+            padding: "3px 9px", borderRadius: 6, fontSize: 10, fontWeight: 700, cursor: "pointer",
+            border: `1px solid ${mode === m ? "rgba(167,139,250,0.6)" : "transparent"}`,
+            background: mode === m ? "rgba(167,139,250,0.18)" : "transparent",
+            color: mode === m ? "#d8b4fe" : "rgba(255,255,255,0.35)",
+            transition: "all 0.18s ease",
+          }}
+        >
+          {m === "desktop" ? <Monitor size={10} /> : <Smartphone size={10} />}
+          {m === "desktop" ? "Desktop" : "Mobile"}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function ToggleButton({ active, onActivate, onDeactivate, accent }: {
   active: boolean;
   onActivate: () => void;
@@ -240,6 +278,7 @@ function SectionDivider({ label }: { label: string }) {
 export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomProps) {
   const [activeTab, setActiveTab] = useState<Tab>("stats");
   const [collapsed, setCollapsed] = useState(false);
+  const [editMode, setEditMode] = useState<EditMode>("desktop");
   const [bs, setBs] = useState<BroadcastState>({
     newsActive: false, newsText: "Welcome to the live stream! Stay tuned for more updates.", newsStyle: "Ticker",
     newsPosition: { x: 0, y: 95 },
@@ -248,8 +287,14 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
     breakActive: false, breakText: "Be right back — taking a short break!", breakStyle: "Countdown",
     chatStyle: "TV",
     statsActive: true, statsPosition: { x: 2, y: 2 },
-    subsOverlayActive: false, subsStyle: "HUD", subsPosition: { x: 88, y: 2 }, subsGoal: 1000000,
+    subsOverlayActive: false, subsStyle: "HUD", subsPosition: { x: 72, y: 2 }, subsGoal: 1000000,
     chatBurnActive: false, chatBurnStyle: "Bubble", chatBurnPosition: { x: 2, y: 62 },
+    bgGradientActive: false, bgGradient1: "#0f0c29", bgGradient2: "#302b63", bgGradientOpacity: 0.55,
+    mobileStatsPosition: { x: 2, y: 2 },
+    mobileSubsPosition: { x: 60, y: 2 },
+    mobileChatBurnPosition: { x: 2, y: 55 },
+    mobileNewsPosition: { x: 0, y: 92 },
+    mobileAdPosition: { x: 0, y: 0 },
   });
   const debounceRef = useRef<NodeJS.Timeout | null>(null);
 
@@ -265,12 +310,22 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
     pushBroadcast(patch);
   }, []);
 
-  // Debounced update for sliders — updates local state instantly, sends network call after 150 ms idle
   const updateSlider = useCallback((patch: Partial<BroadcastState>) => {
     setBs((prev) => ({ ...prev, ...patch }));
     if (debounceRef.current) clearTimeout(debounceRef.current);
     debounceRef.current = setTimeout(() => pushBroadcast(patch), 150);
   }, []);
+
+  // Returns the correct position key for the current editMode
+  const posKey = (base: "statsPosition" | "subsPosition" | "chatBurnPosition" | "newsPosition" | "adPosition") => {
+    if (editMode === "desktop") return base;
+    const capped = base.charAt(0).toUpperCase() + base.slice(1);
+    return `mobile${capped}` as keyof BroadcastState;
+  };
+  const getPos = (base: "statsPosition" | "subsPosition" | "chatBurnPosition" | "newsPosition" | "adPosition"): OverlayPosition =>
+    (bs as any)[posKey(base)] as OverlayPosition;
+  const setPos = (base: "statsPosition" | "subsPosition" | "chatBurnPosition" | "newsPosition" | "adPosition") =>
+    (p: OverlayPosition) => updateSlider({ [posKey(base)]: p } as any);
 
   const activeStreams = streams.filter((s) => s.status === "streaming");
   const activeStreamCount = activeStreams.length;
@@ -282,8 +337,10 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
     .sort((a, b) => new Date(a.publishedAt).getTime() - new Date(b.publishedAt).getTime());
 
   const stageUrl = `${window.location.origin}/broadcast`;
-
   const hasSubs = activeStreams.some((s) => streamStats[s.id]?.subs);
+
+  // Tabs where position sliders appear — show the mode toggle
+  const positionTabs: Tab[] = ["stats", "subs", "chat", "news", "ads"];
 
   return (
     <div style={{
@@ -378,6 +435,13 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
       {!collapsed && (
         <div style={{ padding: "16px 18px", animation: "cr-slide-down 0.25s ease forwards" }}>
 
+          {/* Desktop / Mobile toggle — shown on tabs with position sliders */}
+          {positionTabs.includes(activeTab) && (
+            <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 12 }}>
+              <EditModeToggle mode={editMode} onChange={setEditMode} />
+            </div>
+          )}
+
           {/* ── STATS ── */}
           {activeTab === "stats" && (
             <StatsPanel streams={activeStreams} streamStats={streamStats} />
@@ -412,17 +476,14 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                       Set
                     </button>
                   </div>
-                  <div style={{ fontSize: 10, color: "rgba(255,255,255,0.3)" }}>
-                    Shown as a progress bar toward this goal number.
-                  </div>
                 </div>
               )}
 
               <PositionSliders
-                pos={bs.subsPosition}
-                label="Position on screen"
+                pos={getPos("subsPosition")}
+                label={`Position — ${editMode}`}
                 accent="#818cf8"
-                onChange={(p) => updateSlider({ subsPosition: p })}
+                onChange={setPos("subsPosition")}
               />
 
               <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
@@ -444,7 +505,6 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
           {/* ── CHAT ── */}
           {activeTab === "chat" && (
             <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-              {/* Stage chat style */}
               <div style={{ color: "rgba(255,255,255,0.5)", fontSize: 12, lineHeight: 1.5 }}>
                 Choose how live chat appears on the <strong style={{ color: "#fff" }}>Stage</strong> page (browser source for OBS).
               </div>
@@ -473,7 +533,6 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
 
               <SectionDivider label="Burn chat into stream" />
 
-              {/* Chat burn-in */}
               <div style={{ color: "rgba(255,255,255,0.5)", fontSize: 12, lineHeight: 1.5 }}>
                 Burn chat messages directly into the video so viewers on <strong style={{ color: "#fff" }}>YouTube &amp; Facebook</strong> see them.
               </div>
@@ -491,10 +550,10 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
               </div>
 
               <PositionSliders
-                pos={bs.chatBurnPosition}
-                label="Position on screen"
+                pos={getPos("chatBurnPosition")}
+                label={`Chat burn position — ${editMode}`}
                 accent="#34d399"
-                onChange={(p) => updateSlider({ chatBurnPosition: p })}
+                onChange={setPos("chatBurnPosition")}
               />
 
               <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
@@ -526,10 +585,10 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                 <StylePills styles={NEWS_STYLES} current={bs.newsStyle} accent="#667eea" onSelect={(s) => update({ newsStyle: s })} />
               </div>
               <PositionSliders
-                pos={bs.newsPosition}
-                label="Position on screen"
+                pos={getPos("newsPosition")}
+                label={`Position — ${editMode}`}
                 accent="#667eea"
-                onChange={(p) => updateSlider({ newsPosition: p })}
+                onChange={setPos("newsPosition")}
               />
               <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
                 <ToggleButton
@@ -538,7 +597,7 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                   onActivate={() => update({ newsActive: true })}
                   onDeactivate={() => update({ newsActive: false })}
                 />
-                <LiveBadge label={`${bs.newsStyle} news`} active={bs.newsActive} accent="#667eea" />
+                <LiveBadge label={`${bs.newsStyle} ticker`} active={bs.newsActive} accent="#667eea" />
               </div>
             </div>
           )}
@@ -546,9 +605,11 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
           {/* ── ADS ── */}
           {activeTab === "ads" && (
             <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <div style={{ display: "flex", gap: 8 }}>
                 <TextInput value={bs.adText} onChange={(v) => setBs((p) => ({ ...p, adText: v }))} placeholder="Ad headline..." />
-                <TextInput value={bs.adSub} onChange={(v) => setBs((p) => ({ ...p, adSub: v }))} placeholder="Ad sub-text..." />
+              </div>
+              <div style={{ display: "flex", gap: 8 }}>
+                <TextInput value={bs.adSub} onChange={(v) => setBs((p) => ({ ...p, adSub: v }))} placeholder="Sub-caption (e.g. use code LIVE)..." />
                 <button
                   onClick={() => pushBroadcast({ adText: bs.adText, adSub: bs.adSub })}
                   style={{ padding: "7px 14px", borderRadius: 8, background: "rgba(255,255,255,0.08)", border: "1px solid rgba(255,255,255,0.12)", color: "#fff", fontSize: 11, fontWeight: 700, cursor: "pointer" }}
@@ -561,10 +622,10 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                 <StylePills styles={AD_STYLES} current={bs.adStyle} accent="#f093fb" onSelect={(s) => update({ adStyle: s })} />
               </div>
               <PositionSliders
-                pos={bs.adPosition}
-                label="Position on screen"
+                pos={getPos("adPosition")}
+                label={`Position — ${editMode}`}
                 accent="#f093fb"
-                onChange={(p) => updateSlider({ adPosition: p })}
+                onChange={setPos("adPosition")}
               />
               <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
                 <ToggleButton
@@ -591,7 +652,7 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                 </button>
               </div>
               <div>
-                <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 8, textTransform: "uppercase", letterSpacing: "0.07em" }}>Style</div>
+                <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 8, textTransform: "uppercase", letterSpacing: "0.07em" }}>Break Style</div>
                 <StylePills styles={BREAK_STYLES} current={bs.breakStyle} accent="#f59e0b" onSelect={(s) => update({ breakStyle: s })} />
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
@@ -606,25 +667,128 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
             </div>
           )}
 
-          {/* Burn-in hint */}
-          <div style={{
-            marginTop: 14, padding: "9px 14px", borderRadius: 8,
-            background: "rgba(102,126,234,0.07)", border: "1px solid rgba(102,126,234,0.18)",
-            display: "flex", alignItems: "center", gap: 10,
-          }}>
-            <Radio size={12} style={{ color: "#667eea", flexShrink: 0 }} />
-            <span style={{ fontSize: 11, color: "rgba(255,255,255,0.45)", lineHeight: 1.5 }}>
-              All overlays <strong style={{ color: "#667eea" }}>burn directly into your stream</strong> via FFmpeg — no OBS needed.
-              Viewers on YouTube &amp; Facebook see them automatically.
-            </span>
-          </div>
+          {/* ── BACKGROUND GRADIENT ── */}
+          {activeTab === "bg" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+              <div style={{ color: "rgba(255,255,255,0.5)", fontSize: 12, lineHeight: 1.6 }}>
+                Overlay a colour gradient wash directly on the video output. Use it as a subtle tint, a cinematic look, or a full background for portrait streams.
+              </div>
+
+              {/* Gradient preview swatch */}
+              <div style={{
+                borderRadius: 12, overflow: "hidden", height: 72, position: "relative",
+                background: `linear-gradient(135deg, ${bs.bgGradient1}, ${bs.bgGradient2})`,
+                border: "1px solid rgba(255,255,255,0.1)",
+                opacity: bs.bgGradientActive ? bs.bgGradientOpacity : 0.25,
+                transition: "opacity 0.3s ease",
+              }}>
+                {!bs.bgGradientActive && (
+                  <div style={{
+                    position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center",
+                    fontSize: 11, color: "rgba(255,255,255,0.5)", fontWeight: 600,
+                  }}>
+                    Preview (disabled)
+                  </div>
+                )}
+              </div>
+
+              {/* Color pickers */}
+              <div style={{ display: "flex", gap: 10 }}>
+                {(["bgGradient1", "bgGradient2"] as const).map((field, i) => (
+                  <div key={field} style={{ flex: 1 }}>
+                    <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 6, textTransform: "uppercase", letterSpacing: "0.07em" }}>
+                      Colour {i + 1}
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <input
+                        type="color"
+                        value={(bs as any)[field]}
+                        onChange={(e) => updateSlider({ [field]: e.target.value } as any)}
+                        style={{ width: 34, height: 30, borderRadius: 6, border: "1px solid rgba(255,255,255,0.12)", cursor: "pointer", background: "none" }}
+                      />
+                      <span style={{ fontSize: 11, fontFamily: "monospace", color: "rgba(255,255,255,0.5)" }}>
+                        {(bs as any)[field]}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Opacity slider */}
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", textTransform: "uppercase", letterSpacing: "0.07em" }}>
+                  Opacity
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <input
+                    type="range"
+                    min={0.05} max={1} step={0.05}
+                    value={bs.bgGradientOpacity}
+                    onChange={(e) => updateSlider({ bgGradientOpacity: Number(e.target.value) })}
+                    style={{ flex: 1, accentColor: "#fb7185", cursor: "pointer" }}
+                  />
+                  <span style={{ fontSize: 11, color: "rgba(255,255,255,0.5)", width: 36, textAlign: "right" }}>
+                    {Math.round(bs.bgGradientOpacity * 100)}%
+                  </span>
+                </div>
+              </div>
+
+              <SectionDivider label="Quick presets" />
+
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                {[
+                  { label: "Midnight", c1: "#0f0c29", c2: "#302b63" },
+                  { label: "Sunset",   c1: "#f7971e", c2: "#c71d6f" },
+                  { label: "Ocean",    c1: "#0f2027", c2: "#2c5364" },
+                  { label: "Forest",   c1: "#134e5e", c2: "#71b280" },
+                  { label: "Lava",     c1: "#200122", c2: "#6f0000" },
+                  { label: "Neon",     c1: "#08004a", c2: "#0057ff" },
+                ].map((preset) => (
+                  <button
+                    key={preset.label}
+                    onClick={() => updateSlider({ bgGradient1: preset.c1, bgGradient2: preset.c2 })}
+                    style={{
+                      display: "flex", alignItems: "center", gap: 6,
+                      padding: "4px 10px", borderRadius: 20, cursor: "pointer",
+                      border: "1px solid rgba(255,255,255,0.1)",
+                      background: "transparent",
+                      color: "rgba(255,255,255,0.7)", fontSize: 11, fontWeight: 600,
+                      transition: "all 0.18s ease",
+                    }}
+                  >
+                    <div style={{
+                      width: 12, height: 12, borderRadius: "50%",
+                      background: `linear-gradient(135deg, ${preset.c1}, ${preset.c2})`,
+                      border: "1px solid rgba(255,255,255,0.2)",
+                    }} />
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+
+              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                <ToggleButton
+                  active={bs.bgGradientActive}
+                  accent="#fb7185"
+                  onActivate={() => update({ bgGradientActive: true })}
+                  onDeactivate={() => update({ bgGradientActive: false })}
+                />
+                <LiveBadge label="Background gradient" active={bs.bgGradientActive} accent="#fb7185" />
+              </div>
+
+              <div style={{ padding: "9px 14px", borderRadius: 8, background: "rgba(251,113,133,0.06)", border: "1px solid rgba(251,113,133,0.15)", fontSize: 11, color: "rgba(255,255,255,0.4)", lineHeight: 1.6 }}>
+                The gradient is burned into every frame of the re-streamed video. Lower opacity = subtle colour tint. Higher opacity = full background cover. It fades out automatically when a break screen is active.
+              </div>
+            </div>
+          )}
+
         </div>
       )}
 
       <style>{`
         @keyframes cr-pulse { 0%,100%{opacity:1;} 50%{opacity:0.3;} }
-        @keyframes cr-slide-down { from{opacity:0;transform:translateY(-5px);} to{opacity:1;transform:translateY(0);} }
-        @keyframes cr-fade-in { from{opacity:0;} to{opacity:1;} }
+        @keyframes cr-fade-in { from{opacity:0;transform:translateY(-4px);} to{opacity:1;transform:translateY(0);} }
+        @keyframes cr-slide-down { from{opacity:0;transform:translateY(-6px);} to{opacity:1;transform:translateY(0);} }
       `}</style>
     </div>
   );

@@ -9,8 +9,8 @@ export interface OverlayPosition {
 export interface ChatBurnMessage {
   name: string;
   text: string;
-  color?: string; // #hex for mod / member
-  ts: number;     // Date.now() when received
+  color?: string;
+  ts: number;
 }
 
 export interface OverlayState {
@@ -30,16 +30,29 @@ export interface OverlayState {
   statsPosition: OverlayPosition;
   subs: string | null;
   viewers: string | null;
-  // ── Subscriber count overlay ────────────────────────────────────────────────
   subsOverlayActive: boolean;
-  subsStyle: string; // "Minimal" | "Animated" | "Card" | "HUD" | "Goal"
+  subsStyle: string;
   subsPosition: OverlayPosition;
   subsGoal: number;
-  // ── Chat burn-in overlay ─────────────────────────────────────────────────────
   chatBurnActive: boolean;
-  chatBurnStyle: string; // "Bubble" | "Float" | "Sidebar" | "Highlight" | "Ticker"
+  chatBurnStyle: string;
   chatBurnPosition: OverlayPosition;
   chatBurnMessages: ChatBurnMessage[];
+
+  // ── Background gradient (semi-transparent wash over the video) ────────────
+  bgGradientActive: boolean;
+  bgGradient1: string;
+  bgGradient2: string;
+  bgGradientOpacity: number; // 0–1
+
+  // ── Mobile (portrait) position overrides ─────────────────────────────────
+  // Used when stream.ratio === "mobile" (480×854). Keeps positions sensible
+  // on tall vertical canvases without touching the landscape layout.
+  mobileStatsPosition: OverlayPosition;
+  mobileSubsPosition: OverlayPosition;
+  mobileChatBurnPosition: OverlayPosition;
+  mobileNewsPosition: OverlayPosition;
+  mobileAdPosition: OverlayPosition;
 }
 
 export function defaultOverlayState(): OverlayState {
@@ -62,12 +75,23 @@ export function defaultOverlayState(): OverlayState {
     viewers: null,
     subsOverlayActive: false,
     subsStyle: "HUD",
-    subsPosition: { x: 88, y: 2 },
+    subsPosition: { x: 72, y: 2 },
     subsGoal: 1000000,
     chatBurnActive: false,
     chatBurnStyle: "Bubble",
     chatBurnPosition: { x: 2, y: 62 },
     chatBurnMessages: [],
+    // Background gradient defaults
+    bgGradientActive: false,
+    bgGradient1: "#0f0c29",
+    bgGradient2: "#302b63",
+    bgGradientOpacity: 0.55,
+    // Mobile position defaults — adjusted for 9:16 portrait
+    mobileStatsPosition: { x: 2, y: 2 },
+    mobileSubsPosition: { x: 60, y: 2 },
+    mobileChatBurnPosition: { x: 2, y: 55 },
+    mobileNewsPosition: { x: 0, y: 92 },
+    mobileAdPosition: { x: 0, y: 0 },
   };
 }
 
@@ -81,33 +105,29 @@ export class OverlayRenderer {
   private timer: NodeJS.Timeout | null = null;
   private running = false;
   private t0 = 0;
+  private readonly isVertical: boolean;
 
-  // ── Smooth transition alphas ─────────────────────────────────────────────
-  // Each value is the *current rendered* opacity for that panel (0–1).
-  // Every frame it is lerped toward the target (0 or 1), giving a fade
-  // instead of a hard cut that would spike the encoder's delta and cause
-  // artifacts or dropped streams.
-  private readonly FADE_SPEED = 0.18; // per frame at 10 fps ≈ 550 ms fade
+  private readonly FADE_SPEED = 0.18;
   private alphas = {
-    news:     0,
-    ad:       0,
-    break:    0,
-    stats:    0,
-    subs:     0,
-    chatBurn: 0,
+    news:       0,
+    ad:         0,
+    break:      0,
+    stats:      0,
+    subs:       0,
+    chatBurn:   0,
+    bgGradient: 0,
   };
 
-  // Used by drawFloatChat so it can multiply the panel-level fade with its
-  // own per-message fade rather than overwriting globalAlpha.
   private _panelAlpha = 1;
 
-  constructor(w: number, h: number, state: OverlayState) {
+  constructor(w: number, h: number, state: OverlayState, isVertical = false) {
     this.W = w;
     this.H = h;
     this.state = { ...state };
     this.canvas = createCanvas(w, h);
     this.ctx = this.canvas.getContext("2d");
     this.readable = new Readable({ read() {} });
+    this.isVertical = isVertical;
   }
 
   updateState(patch: Partial<OverlayState>) {
@@ -156,16 +176,17 @@ export class OverlayRenderer {
     return Math.round((pct / 100) * dim);
   }
 
-  // ── Helpers ───────────────────────────────────────────────────────────────
+  // Returns the desktop or mobile position depending on stream orientation.
+  private pos(desktopPos: OverlayPosition, mobilePos: OverlayPosition): OverlayPosition {
+    return this.isVertical ? mobilePos : desktopPos;
+  }
 
   private stepAlpha(cur: number, target: number): number {
-    if (cur < target) return Math.min(1, cur + this.FADE_SPEED);
+    if (cur < target) return Math.min(target, cur + this.FADE_SPEED);
     if (cur > target) return Math.max(0, cur - this.FADE_SPEED);
     return cur;
   }
 
-  // Draws fn() at the given panel-level opacity, handling save/restore so
-  // that internal globalAlpha assignments inside draw methods don't escape.
   private withPanelAlpha(alpha: number, fn: () => void): void {
     if (alpha < 0.01) return;
     const { ctx } = this;
@@ -182,14 +203,14 @@ export class OverlayRenderer {
     ctx.clearRect(0, 0, W, H);
     const t = this.elapsed();
 
-    // ── Advance fade alphas toward their targets ────────────────────────────
-    // Non-break panels are visible when break is NOT active.  During a break
-    // fade-in the normal overlays also fade out so the transition is clean.
     const wantBreak = state.breakActive ? 1 : 0;
-    // Normal overlays fade out as break fades in (1 - breakAlpha) keeps the
-    // pixel-delta small for the encoder during both directions of transition.
     const nonBreakScale = 1 - this.alphas.break;
 
+    // ── Advance fade alphas ────────────────────────────────────────────────
+    this.alphas.bgGradient = this.stepAlpha(
+      this.alphas.bgGradient,
+      state.bgGradientActive && !state.breakActive ? state.bgGradientOpacity : 0,
+    );
     this.alphas.news     = this.stepAlpha(this.alphas.news,     state.newsActive     && !state.breakActive ? 1 : 0);
     this.alphas.ad       = this.stepAlpha(this.alphas.ad,       state.adActive       && !state.breakActive ? 1 : 0);
     this.alphas.subs     = this.stepAlpha(this.alphas.subs,     state.subsOverlayActive && !!state.subs && !state.breakActive ? 1 : 0);
@@ -197,7 +218,12 @@ export class OverlayRenderer {
     this.alphas.stats    = this.stepAlpha(this.alphas.stats,    !!(state.subs || state.viewers) && !state.breakActive ? 1 : 0);
     this.alphas.break    = this.stepAlpha(this.alphas.break,    wantBreak);
 
-    // ── Draw non-break layers (fade out as break fades in) ──────────────────
+    // ── Background gradient (draws first so everything else is on top) ────
+    // bgGradient alpha is independently faded; nonBreakScale dims it during break.
+    const bgA = this.alphas.bgGradient * nonBreakScale;
+    this.withPanelAlpha(bgA, () => this.drawBackground());
+
+    // ── Non-break layers ──────────────────────────────────────────────────
     const adA       = this.alphas.ad       * nonBreakScale;
     const newsA     = this.alphas.news     * nonBreakScale;
     const subsA     = this.alphas.subs     * nonBreakScale;
@@ -210,10 +236,21 @@ export class OverlayRenderer {
     this.withPanelAlpha(chatBurnA, () => this.drawChatBurn(t));
     this.withPanelAlpha(statsA,    () => this.drawStats());
 
-    // ── Draw break screen on top (fades over everything) ───────────────────
+    // ── Break screen on top ───────────────────────────────────────────────
     this.withPanelAlpha(this.alphas.break, () => this.drawBreak(t));
 
     return this.canvas.toBuffer("image/png");
+  }
+
+  // ─── BACKGROUND GRADIENT ──────────────────────────────────────────────────
+
+  private drawBackground() {
+    const { ctx, W, H, state } = this;
+    const g = ctx.createLinearGradient(0, 0, W, H);
+    g.addColorStop(0, state.bgGradient1 || "#0f0c29");
+    g.addColorStop(1, state.bgGradient2 || "#302b63");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
   }
 
   // ─── STATS BAR ────────────────────────────────────────────────────────────
@@ -222,8 +259,9 @@ export class OverlayRenderer {
     const { ctx, W, H, state } = this;
     if (!state.subs && !state.viewers) return;
 
-    const x = this.px(state.statsPosition.x, W) || 14;
-    const y = this.px(state.statsPosition.y, H) || 14;
+    const effPos = this.pos(state.statsPosition, state.mobileStatsPosition);
+    const x = this.px(effPos.x, W) || 14;
+    const y = this.px(effPos.y, H) || 14;
     const bh = Math.max(22, Math.round(H * 0.038));
     let cx = x;
 
@@ -276,8 +314,9 @@ export class OverlayRenderer {
 
   private drawMinimalCounter() {
     const { ctx, W, H, state } = this;
-    const x = this.px(state.subsPosition.x, W);
-    const y = this.px(state.subsPosition.y, H);
+    const effPos = this.pos(state.subsPosition, state.mobileSubsPosition);
+    const x = this.px(effPos.x, W);
+    const y = this.px(effPos.y, H);
     const fs = Math.round(Math.min(W, H) * 0.062);
     ctx.fillStyle = "#fff";
     ctx.font = `bold ${fs}px sans-serif`;
@@ -295,22 +334,20 @@ export class OverlayRenderer {
 
   private drawAnimatedCounter(t: number) {
     const { ctx, W, H, state } = this;
-    const x = this.px(state.subsPosition.x, W);
-    const y = this.px(state.subsPosition.y, H);
+    const effPos = this.pos(state.subsPosition, state.mobileSubsPosition);
+    const x = this.px(effPos.x, W);
+    const y = this.px(effPos.y, H);
     const bw = Math.round(W * 0.22);
     const bh = Math.round(H * 0.1);
     const glow = 0.5 + 0.5 * Math.sin(t * 2.5);
 
-    // Background card
     ctx.fillStyle = "rgba(0,0,0,0.78)";
     ctx.fillRect(x, y, bw, bh);
 
-    // Animated accent border
     ctx.strokeStyle = `rgba(167,139,250,${0.4 + glow * 0.5})`;
     ctx.lineWidth = 2;
     ctx.strokeRect(x, y, bw, bh);
 
-    // Glow
     ctx.shadowColor = `rgba(167,139,250,${glow * 0.6})`;
     ctx.shadowBlur = 12;
 
@@ -329,13 +366,13 @@ export class OverlayRenderer {
 
   private drawCardBadge(t: number) {
     const { ctx, W, H, state } = this;
-    const x = this.px(state.subsPosition.x, W);
-    const y = this.px(state.subsPosition.y, H);
+    const effPos = this.pos(state.subsPosition, state.mobileSubsPosition);
+    const x = this.px(effPos.x, W);
+    const y = this.px(effPos.y, H);
     const bw = Math.round(W * 0.26);
     const bh = Math.round(H * 0.11);
     const iconSz = Math.round(bh * 0.56);
 
-    // Glass card bg
     const g = ctx.createLinearGradient(x, y, x + bw, y + bh);
     g.addColorStop(0, "rgba(20,20,40,0.88)");
     g.addColorStop(1, "rgba(40,20,80,0.85)");
@@ -345,7 +382,6 @@ export class OverlayRenderer {
     ctx.lineWidth = 1;
     ctx.strokeRect(x, y, bw, bh);
 
-    // Channel icon circle
     const cx2 = x + bh / 2;
     const cy2 = y + bh / 2;
     ctx.fillStyle = "#a78bfa";
@@ -358,7 +394,6 @@ export class OverlayRenderer {
     ctx.textBaseline = "middle";
     ctx.fillText("▶", cx2, cy2);
 
-    // Text
     const tx = x + bh + 8;
     ctx.fillStyle = "rgba(255,255,255,0.55)";
     ctx.font = `${Math.round(bh * 0.2)}px sans-serif`;
@@ -374,8 +409,9 @@ export class OverlayRenderer {
 
   private drawHUDCounter() {
     const { ctx, W, H, state } = this;
-    const x = this.px(state.subsPosition.x, W);
-    const y = this.px(state.subsPosition.y, H);
+    const effPos = this.pos(state.subsPosition, state.mobileSubsPosition);
+    const x = this.px(effPos.x, W);
+    const y = this.px(effPos.y, H);
     const bh = Math.max(20, Math.round(H * 0.038));
     const label = `SUBS: ${state.subs}`;
     const bw = Math.round(W * 0.14);
@@ -394,23 +430,21 @@ export class OverlayRenderer {
 
   private drawGoalBar() {
     const { ctx, W, H, state } = this;
-    const x = this.px(state.subsPosition.x, W);
-    const y = this.px(state.subsPosition.y, H);
+    const effPos = this.pos(state.subsPosition, state.mobileSubsPosition);
+    const x = this.px(effPos.x, W);
+    const y = this.px(effPos.y, H);
     const bw = Math.round(W * 0.3);
     const bh = Math.round(H * 0.075);
 
-    // Parse current subs (e.g. "1.2M" → number)
     const rawSubs = state.subs || "0";
     let currentNum = parseFloat(rawSubs);
     if (rawSubs.endsWith("M")) currentNum *= 1_000_000;
     else if (rawSubs.endsWith("K")) currentNum *= 1_000;
     const progress = Math.min(1, currentNum / Math.max(1, state.subsGoal));
 
-    // Card bg
     ctx.fillStyle = "rgba(0,0,0,0.82)";
     ctx.fillRect(x, y, bw, bh);
 
-    // Progress track
     const barY = y + bh * 0.58;
     const barH = Math.round(bh * 0.2);
     const barX = x + 8;
@@ -467,8 +501,9 @@ export class OverlayRenderer {
     const msgs = state.chatBurnMessages.slice(-4);
     if (!msgs.length) return;
 
-    const bx = this.px(state.chatBurnPosition.x, W);
-    const by = this.px(state.chatBurnPosition.y, H);
+    const effPos = this.pos(state.chatBurnPosition, state.mobileChatBurnPosition);
+    const bx = this.px(effPos.x, W);
+    const by = this.px(effPos.y, H);
     const maxBubbleW = Math.round(W * 0.45);
     const lineH = Math.round(H * 0.05);
     const fontSize = Math.round(lineH * 0.36);
@@ -478,11 +513,9 @@ export class OverlayRenderer {
       const my = by + i * (lineH + 5);
       if (my > H - lineH) return;
 
-      // Bubble bg
       ctx.fillStyle = "rgba(0,0,0,0.76)";
       ctx.fillRect(bx, my, maxBubbleW, lineH);
 
-      // Avatar circle
       ctx.fillStyle = msg.color || "#667eea";
       ctx.beginPath();
       ctx.arc(bx + avatarR + 6, my + lineH / 2, avatarR, 0, Math.PI * 2);
@@ -494,7 +527,6 @@ export class OverlayRenderer {
       ctx.textBaseline = "middle";
       ctx.fillText((msg.name[0] || "?").toUpperCase(), bx + avatarR + 6, my + lineH / 2);
 
-      // Name
       const nameX = bx + avatarR * 2 + 14;
       ctx.font = `bold ${fontSize}px sans-serif`;
       ctx.textAlign = "left";
@@ -502,7 +534,6 @@ export class OverlayRenderer {
       ctx.fillText(msg.name, nameX, my + lineH / 2);
       const nameW = ctx.measureText(msg.name).width;
 
-      // Message text (truncate to fit)
       ctx.fillStyle = "rgba(255,255,255,0.88)";
       ctx.font = `${Math.round(fontSize * 0.9)}px sans-serif`;
       const msgX = nameX + nameW + 6;
@@ -518,8 +549,9 @@ export class OverlayRenderer {
   private drawFloatChat() {
     const { ctx, W, H, state } = this;
     const now = Date.now();
-    const baseX = this.px(state.chatBurnPosition.x, W);
-    const baseY = this.px(state.chatBurnPosition.y, H);
+    const effPos = this.pos(state.chatBurnPosition, state.mobileChatBurnPosition);
+    const baseX = this.px(effPos.x, W);
+    const baseY = this.px(effPos.y, H);
     const lifetimeSec = 5;
     const fontSize = Math.round(H * 0.038);
 
@@ -527,9 +559,8 @@ export class OverlayRenderer {
       const ageSec = (now - msg.ts) / 1000;
       if (ageSec > lifetimeSec) continue;
 
-      // Pseudo-random x spread based on name hash
       const hash = [...msg.name].reduce((acc, c) => acc + c.charCodeAt(0), 0);
-      const spread = (hash % 11) / 10; // 0..1
+      const spread = (hash % 11) / 10;
       const mx = baseX + Math.round(spread * Math.min(W * 0.4, W - baseX - fontSize * 8));
       const my = baseY - Math.round((ageSec / lifetimeSec) * H * 0.25);
 
@@ -538,11 +569,8 @@ export class OverlayRenderer {
         : 1;
       if (alpha <= 0) continue;
 
-      // Multiply with the outer panel fade so toggling chatBurnActive still
-      // fades this element smoothly rather than snapping.
       ctx.globalAlpha = this._panelAlpha * alpha;
 
-      // Shadow
       ctx.fillStyle = "rgba(0,0,0,0.6)";
       ctx.font = `bold ${fontSize}px sans-serif`;
       ctx.textAlign = "left";
@@ -565,9 +593,10 @@ export class OverlayRenderer {
     const msgs = state.chatBurnMessages.slice(-8);
     if (!msgs.length) return;
 
+    const effPos = this.pos(state.chatBurnPosition, state.mobileChatBurnPosition);
     const panelW = Math.round(W * 0.3);
-    const px2 = this.px(state.chatBurnPosition.x, W);
-    const py2 = this.px(state.chatBurnPosition.y, H);
+    const px2 = this.px(effPos.x, W);
+    const py2 = this.px(effPos.y, H);
     const panelH = Math.min(H - py2 - 8, msgs.length * Math.round(H * 0.06) + 16);
     const lineH = Math.round((panelH - 16) / msgs.length);
     const fontSize = Math.round(lineH * 0.38);
@@ -604,10 +633,11 @@ export class OverlayRenderer {
     if (!msgs.length) return;
     const msg = msgs[msgs.length - 1];
 
+    const effPos = this.pos(state.chatBurnPosition, state.mobileChatBurnPosition);
     const bw = Math.round(W * 0.55);
     const bh = Math.round(H * 0.14);
-    const bx = this.px(state.chatBurnPosition.x, W);
-    const by = this.px(state.chatBurnPosition.y, H);
+    const bx = this.px(effPos.x, W);
+    const by = this.px(effPos.y, H);
 
     const g = ctx.createLinearGradient(bx, by, bx + bw, by + bh);
     g.addColorStop(0, "rgba(10,10,30,0.92)");
@@ -641,8 +671,9 @@ export class OverlayRenderer {
     const msgs = state.chatBurnMessages.slice(-12);
     if (!msgs.length) return;
 
+    const effPos = this.pos(state.chatBurnPosition, state.mobileChatBurnPosition);
     const bh = Math.max(28, Math.round(H * 0.05));
-    const by2 = this.px(state.chatBurnPosition.y, H);
+    const by2 = this.px(effPos.y, H);
     const y = by2 > 0 ? Math.min(H - bh, by2) : H - bh;
 
     ctx.fillStyle = "rgba(0,0,0,0.88)";
@@ -681,8 +712,9 @@ export class OverlayRenderer {
 
   private drawNews(t: number) {
     const { state } = this;
-    const xBase = this.px(state.newsPosition.x, this.W);
-    const yBase = this.px(state.newsPosition.y, this.H);
+    const effPos = this.pos(state.newsPosition, state.mobileNewsPosition);
+    const xBase = this.px(effPos.x, this.W);
+    const yBase = this.px(effPos.y, this.H);
     switch (state.newsStyle) {
       case "Breaking":    return this.drawBreaking(yBase);
       case "Lower Third": return this.drawLowerThird(xBase, yBase);
@@ -809,7 +841,8 @@ export class OverlayRenderer {
 
   private drawAd() {
     const { state } = this;
-    const y = this.px(state.adPosition.y, this.H);
+    const effPos = this.pos(state.adPosition, state.mobileAdPosition);
+    const y = this.px(effPos.y, this.H);
     const bh = Math.max(44, Math.round(this.H * 0.068));
     switch (state.adStyle) {
       case "Corner Pop": return this.drawCornerAd();
@@ -861,10 +894,11 @@ export class OverlayRenderer {
 
   private drawCornerAd() {
     const { ctx, W, H, state } = this;
+    const effPos = this.pos(state.adPosition, state.mobileAdPosition);
     const bw = Math.round(W * 0.24);
     const bh = Math.round(bw * 0.55);
-    const x = this.px(state.adPosition.x, W) || (W - bw - 16);
-    const y = this.px(state.adPosition.y, H) || 70;
+    const x = this.px(effPos.x, W) || (W - bw - 16);
+    const y = this.px(effPos.y, H) || 70;
     ctx.fillStyle = "rgba(246,211,101,0.93)";
     ctx.fillRect(x, y, bw, bh);
     ctx.fillStyle = "#fff";

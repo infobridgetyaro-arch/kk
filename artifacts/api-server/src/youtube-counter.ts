@@ -22,6 +22,13 @@ interface ChatMessage {
 
 const statsCache = new Map<string, ChannelStats>();
 const chatPageTokens = new Map<string, string | null>();
+
+// Chat result cache — prevents rapid API calls from hanging when the control
+// room chat panel and the polling interval overlap.
+interface ChatCache { messages: ChatMessage[]; fetchedAt: number }
+const chatResultCache = new Map<string, ChatCache>();
+const CHAT_CACHE_TTL = 12_000; // return cached results for 12 s
+
 let pollingInterval: NodeJS.Timeout | null = null;
 let chatInterval: NodeJS.Timeout | null = null;
 let statsPolling = false;
@@ -100,6 +107,13 @@ export async function fetchLiveChat(streamId: string, chatId: string): Promise<C
   const apiKey = process.env.GOOGLE_API_KEY;
   if (!apiKey) return [];
 
+  // Return cached result if fresh enough — avoids pile-up when the control
+  // room panel and the polling interval fire close together.
+  const cached = chatResultCache.get(chatId);
+  if (cached && Date.now() - cached.fetchedAt < CHAT_CACHE_TTL) {
+    return cached.messages;
+  }
+
   const pageToken = chatPageTokens.get(chatId) ?? undefined;
   const url = new URL("https://www.googleapis.com/youtube/v3/liveChat/messages");
   url.searchParams.set("liveChatId", chatId);
@@ -117,7 +131,7 @@ export async function fetchLiveChat(streamId: string, chatId: string): Promise<C
       chatPageTokens.set(chatId, data.nextPageToken);
     }
 
-    return (data.items ?? []).map((item: any) => ({
+    const messages: ChatMessage[] = (data.items ?? []).map((item: any) => ({
       id: item.id,
       authorName: item.authorDetails?.displayName ?? "Unknown",
       authorPhoto: item.authorDetails?.profileImageUrl ?? "",
@@ -127,9 +141,14 @@ export async function fetchLiveChat(streamId: string, chatId: string): Promise<C
       isModerator: item.authorDetails?.isChatModerator ?? false,
       isOwner: item.authorDetails?.isChatOwner ?? false,
     }));
+
+    // Cache the result so rapid/overlapping calls return instantly
+    chatResultCache.set(chatId, { messages, fetchedAt: Date.now() });
+    return messages;
   } catch (e) {
     logger.warn({ streamId, chatId, err: e }, "Failed to fetch live chat");
-    return [];
+    // Return stale cache on error rather than empty, if we have one
+    return chatResultCache.get(chatId)?.messages ?? [];
   }
 }
 

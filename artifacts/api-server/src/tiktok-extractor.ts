@@ -1,4 +1,5 @@
 import { spawn } from "child_process";
+import { logger } from "./lib/logger";
 
 export interface TikTokStreamInfo {
   roomId: string;
@@ -7,6 +8,9 @@ export interface TikTokStreamInfo {
   flvUrls: { hd?: string; sd?: string; ld?: string };
   hlsUrl?: string;
 }
+
+const TIKTOK_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 function qualityArg(quality: string): string {
   if (quality === "720p") return "720p,best";
@@ -18,6 +22,10 @@ function streamlinkGetUrl(username: string, quality: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const proc = spawn("streamlink", [
       "--stream-url",
+      "--http-header", `User-Agent=${TIKTOK_UA}`,
+      "--http-header", "Referer=https://www.tiktok.com/",
+      "--http-header", "Accept-Language=en-US,en;q=0.9",
+      "--http-timeout", "20",
       `https://www.tiktok.com/@${username}/live`,
       qualityArg(quality),
     ]);
@@ -30,8 +38,8 @@ function streamlinkGetUrl(username: string, quality: string): Promise<string> {
 
     const timer = setTimeout(() => {
       try { proc.kill("SIGKILL"); } catch {}
-      reject(new Error("Timeout fetching TikTok stream (30s). Is the user currently live?"));
-    }, 30000);
+      reject(new Error("TIMEOUT"));
+    }, 35_000);
 
     proc.on("close", (code) => {
       clearTimeout(timer);
@@ -41,33 +49,125 @@ function streamlinkGetUrl(username: string, quality: string): Promise<string> {
       } else {
         const errText = stderr.trim();
         if (errText.includes("No playable streams") || errText.includes("No streams found")) {
-          reject(new Error(`@${username} is not live right now, or the username is incorrect.`));
+          reject(new Error("NOT_LIVE"));
         } else {
-          reject(new Error(
-            errText
-              ? `streamlink: ${errText.slice(0, 300)}`
-              : `Could not find TikTok live stream for @${username}. Make sure the username is correct and the user is currently live.`
-          ));
+          reject(new Error(errText ? `streamlink: ${errText.slice(0, 300)}` : "STREAMLINK_FAIL"));
         }
       }
     });
 
     proc.on("error", (err: NodeJS.ErrnoException) => {
       clearTimeout(timer);
-      if (err.code === "ENOENT") {
-        reject(new Error("streamlink is not installed. Run: pip install streamlink"));
-      } else {
-        reject(err);
-      }
+      reject(new Error(err.code === "ENOENT" ? "ENOENT_STREAMLINK" : `spawn: ${err.message}`));
     });
   });
 }
 
-export async function getTikTokStreamInfo(rawUsername: string): Promise<TikTokStreamInfo> {
+function ytdlpGetUrl(username: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const proc = spawn("yt-dlp", [
+      "--get-url",
+      "--no-check-certificates",
+      "--no-playlist",
+      "--no-warnings",
+      "--quiet",
+      "-f", "best",
+      `https://www.tiktok.com/@${username}/live`,
+    ]);
+
+    let stdout = "";
+    let stderr = "";
+
+    proc.stdout?.on("data", (d: Buffer) => { stdout += d.toString(); });
+    proc.stderr?.on("data", (d: Buffer) => { stderr += d.toString(); });
+
+    const timer = setTimeout(() => {
+      try { proc.kill("SIGKILL"); } catch {}
+      reject(new Error("TIMEOUT"));
+    }, 35_000);
+
+    proc.on("close", (code) => {
+      clearTimeout(timer);
+      const url = stdout.trim().split("\n").find((l) => l.startsWith("http"));
+      if (code === 0 && url) {
+        resolve(url);
+      } else {
+        const errText = stderr.trim();
+        if (errText.includes("is not live") || errText.includes("not currently live")) {
+          reject(new Error("NOT_LIVE"));
+        } else {
+          reject(new Error(errText ? `yt-dlp: ${errText.slice(0, 300)}` : "YTDLP_FAIL"));
+        }
+      }
+    });
+
+    proc.on("error", (err: NodeJS.ErrnoException) => {
+      clearTimeout(timer);
+      reject(new Error(err.code === "ENOENT" ? "ENOENT_YTDLP" : `spawn: ${err.message}`));
+    });
+  });
+}
+
+export async function getTikTokStreamUrl(rawUsername: string, quality: string): Promise<string> {
   const username = rawUsername.replace(/^@+/, "").trim();
 
-  const url = await streamlinkGetUrl(username, "best");
+  let streamlinkError: string | null = null;
 
+  // ── Attempt 1: streamlink ─────────────────────────────────────────────────
+  try {
+    const url = await streamlinkGetUrl(username, quality);
+    logger.info({ username }, "TikTok URL resolved via streamlink");
+    return url;
+  } catch (e: any) {
+    const msg: string = e.message || "";
+
+    if (msg === "NOT_LIVE") {
+      throw new Error(`@${username} does not appear to be live right now. Double-check the username and try again.`);
+    }
+
+    if (msg === "ENOENT_STREAMLINK") {
+      streamlinkError = "streamlink not installed";
+    } else {
+      streamlinkError = msg;
+      logger.warn({ username, err: msg }, "streamlink failed — falling back to yt-dlp");
+    }
+  }
+
+  // ── Attempt 2: yt-dlp fallback ────────────────────────────────────────────
+  try {
+    const url = await ytdlpGetUrl(username);
+    logger.info({ username }, "TikTok URL resolved via yt-dlp (fallback)");
+    return url;
+  } catch (e: any) {
+    const msg: string = e.message || "";
+
+    if (msg === "NOT_LIVE") {
+      throw new Error(`@${username} does not appear to be live right now. Double-check the username and try again.`);
+    }
+
+    if (msg === "ENOENT_YTDLP") {
+      if (streamlinkError === "streamlink not installed") {
+        throw new Error(
+          "Neither streamlink nor yt-dlp is installed. Install one with: pip install streamlink  or  pip install yt-dlp"
+        );
+      }
+      // streamlink was installed but failed; yt-dlp not available
+      throw new Error(
+        `Could not get stream for @${username} (streamlink failed: ${streamlinkError?.slice(0, 150)}). ` +
+        `Install yt-dlp as a fallback: pip install yt-dlp`
+      );
+    }
+
+    logger.warn({ username, ytdlpErr: msg, streamlinkErr: streamlinkError }, "Both extractors failed");
+    throw new Error(
+      `Could not get TikTok stream for @${username}. Make sure the account is currently live. ` +
+      `(streamlink: ${streamlinkError?.slice(0, 100) ?? "not tried"} | yt-dlp: ${msg.slice(0, 100)})`
+    );
+  }
+}
+
+export async function getTikTokStreamInfo(rawUsername: string): Promise<TikTokStreamInfo> {
+  const url = await getTikTokStreamUrl(rawUsername, "best");
   const isHls = url.includes(".m3u8");
   return {
     roomId: "streamlink",
@@ -75,11 +175,6 @@ export async function getTikTokStreamInfo(rawUsername: string): Promise<TikTokSt
     flvUrls: isHls ? {} : { hd: url },
     hlsUrl: isHls ? url : undefined,
   };
-}
-
-export async function getTikTokStreamUrl(rawUsername: string, quality: string): Promise<string> {
-  const username = rawUsername.replace(/^@+/, "").trim();
-  return streamlinkGetUrl(username, quality);
 }
 
 export function pickBestUrl(info: TikTokStreamInfo, _quality: string): string {
