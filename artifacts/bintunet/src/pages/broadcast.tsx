@@ -852,7 +852,7 @@ function StageIdle({ connected }: { connected: boolean }) {
         background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.07)",
         color: "rgba(255,255,255,0.3)", fontSize: 11, lineHeight: 1.6, textAlign: "center", maxWidth: 360,
       }}>
-        Add this page as a <strong style={{ color: "rgba(255,255,255,0.55)" }}>Browser Source</strong> in OBS.<br />
+        Overlays burn directly into the stream via FFmpeg — viewers see them automatically.<br />
         Controls in the dashboard will push overlays here in real-time.
       </div>
       <style>{`

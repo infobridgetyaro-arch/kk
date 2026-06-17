@@ -32,18 +32,27 @@ interface Stream {
   sourceType: string;
 }
 
+interface OverlayPosition {
+  x: number; // 0–100 %
+  y: number; // 0–100 %
+}
+
 interface BroadcastState {
   newsActive: boolean;
   newsText: string;
   newsStyle: string;
+  newsPosition: OverlayPosition;
   adActive: boolean;
   adText: string;
   adSub: string;
   adStyle: string;
+  adPosition: OverlayPosition;
   breakActive: boolean;
   breakText: string;
   breakStyle: string;
   chatStyle: string;
+  statsActive: boolean;
+  statsPosition: OverlayPosition;
 }
 
 interface ControlRoomProps {
@@ -120,6 +129,37 @@ function TextInput({ value, onChange, placeholder }: { value: string; onChange: 
   );
 }
 
+function PositionSliders({ pos, onChange, label }: {
+  pos: OverlayPosition;
+  onChange: (p: OverlayPosition) => void;
+  label?: string;
+}) {
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", textTransform: "uppercase", letterSpacing: "0.07em" }}>
+        {label || "Position"}
+      </div>
+      {(["x", "y"] as const).map((axis) => (
+        <div key={axis} style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <span style={{ fontSize: 11, color: "rgba(255,255,255,0.5)", width: 14, fontWeight: 700 }}>
+            {axis.toUpperCase()}
+          </span>
+          <input
+            type="range"
+            min={0} max={100} step={1}
+            value={pos[axis]}
+            onChange={(e) => onChange({ ...pos, [axis]: Number(e.target.value) })}
+            style={{ flex: 1, accentColor: "#667eea", cursor: "pointer" }}
+          />
+          <span style={{ fontSize: 11, color: "rgba(255,255,255,0.5)", width: 30, textAlign: "right" }}>
+            {pos[axis]}%
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function ToggleButton({ active, onActivate, onDeactivate, accent }: {
   active: boolean;
   onActivate: () => void;
@@ -163,9 +203,12 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
   const [collapsed, setCollapsed] = useState(false);
   const [bs, setBs] = useState<BroadcastState>({
     newsActive: false, newsText: "Welcome to the live stream! Stay tuned for more updates.", newsStyle: "Ticker",
+    newsPosition: { x: 0, y: 95 },
     adActive: false, adText: "Big Sale — 50% Off Today Only!", adSub: "Use code LIVE at checkout.", adStyle: "Banner",
+    adPosition: { x: 0, y: 0 },
     breakActive: false, breakText: "Be right back — taking a short break!", breakStyle: "Countdown",
     chatStyle: "TV",
+    statsActive: true, statsPosition: { x: 2, y: 2 },
   });
 
   // Load initial broadcast state from server
@@ -340,6 +383,11 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                 <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 8, textTransform: "uppercase", letterSpacing: "0.07em" }}>Style</div>
                 <StylePills styles={NEWS_STYLES} current={bs.newsStyle} accent="#667eea" onSelect={(s) => update({ newsStyle: s })} />
               </div>
+              <PositionSliders
+                pos={bs.newsPosition}
+                label="Position on screen"
+                onChange={(p) => update({ newsPosition: p })}
+              />
               <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
                 <ToggleButton
                   active={bs.newsActive}
@@ -369,6 +417,11 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                 <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 8, textTransform: "uppercase", letterSpacing: "0.07em" }}>Style</div>
                 <StylePills styles={AD_STYLES} current={bs.adStyle} accent="#f093fb" onSelect={(s) => update({ adStyle: s })} />
               </div>
+              <PositionSliders
+                pos={bs.adPosition}
+                label="Position on screen"
+                onChange={(p) => update({ adPosition: p })}
+              />
               <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
                 <ToggleButton
                   active={bs.adActive}
@@ -409,17 +462,17 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
             </div>
           )}
 
-          {/* Stage hint */}
+          {/* Burn-in hint */}
           <div style={{
             marginTop: 14, padding: "9px 14px", borderRadius: 8,
-            background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.06)",
+            background: "rgba(102,126,234,0.07)", border: "1px solid rgba(102,126,234,0.18)",
             display: "flex", alignItems: "center", gap: 10,
           }}>
-            <ExternalLink size={12} style={{ color: "rgba(255,255,255,0.3)", flexShrink: 0 }} />
-            <span style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", lineHeight: 1.5 }}>
-              <strong style={{ color: "rgba(255,255,255,0.7)" }}>Stage</strong> is the viewer overlay.
-              Open it in a browser and add it as a <strong style={{ color: "rgba(255,255,255,0.7)" }}>Browser Source</strong> in OBS on top of your stream.
-              Controls here update the stage in real-time.
+            <Radio size={12} style={{ color: "#667eea", flexShrink: 0 }} />
+            <span style={{ fontSize: 11, color: "rgba(255,255,255,0.45)", lineHeight: 1.5 }}>
+              Overlays <strong style={{ color: "#667eea" }}>burn directly into your stream</strong> via FFmpeg — no OBS needed.
+              Viewers on YouTube &amp; Facebook see them automatically.
+              Use <strong style={{ color: "rgba(255,255,255,0.7)" }}>Open Stage</strong> for an optional browser-source preview.
             </span>
           </div>
         </div>

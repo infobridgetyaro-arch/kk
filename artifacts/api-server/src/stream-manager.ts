@@ -5,19 +5,24 @@ import { getTikTokStreamUrl } from "./tiktok-extractor";
 import { getYouTubeStreamUrl } from "./youtube-source";
 import type { WebSocket } from "ws";
 import type { StreamConfig } from "./schema";
+import { OverlayRenderer, defaultOverlayState, type OverlayState } from "./overlay-renderer";
 
 interface StreamProcess {
   ffmpegProcess?: ChildProcess;
+  renderer?: OverlayRenderer;
   muted: boolean;
   autoRestart: boolean;
   watchdog?: NodeJS.Timeout;
   inputUrl?: string;
   sourceType?: string;
-  urlExpired?: boolean; // true when FFmpeg reported a 404/403 on the input URL
+  urlExpired?: boolean;
 }
 
 const activeStreams = new Map<string, StreamProcess>();
 const wsClients = new Set<WebSocket>();
+
+// Current overlay state shared across all renderers
+let currentOverlayState: OverlayState = defaultOverlayState();
 
 export function addWSClient(ws: WebSocket) {
   wsClients.add(ws);
@@ -57,61 +62,50 @@ function sendStatus(streamId: string, status: string) {
   broadcast({ type: "status", streamId, data: status });
 }
 
-function buildAnimatedGradient(W: number, H: number, fps: number): string {
-  // Uses drawbox (cheap rectangle fills) + a single gblur pass (O(N) IIR, not per-pixel exp()).
-  // drawbox x/y support time expressions via the 't' variable (timestamp in seconds).
-  // 'thickness=fill' makes each box a solid fill rather than just an outline.
-  const parts: string[] = [];
+/** Push new overlay state to all running stream renderers — no FFmpeg restart needed */
+export function updateStreamOverlays(patch: Partial<OverlayState>) {
+  currentOverlayState = { ...currentOverlayState, ...patch };
+  activeStreams.forEach((proc) => {
+    proc.renderer?.updateState(currentOverlayState);
+  });
+}
 
-  // Dark violet base canvas
+function buildAnimatedGradient(W: number, H: number, fps: number): string {
+  const parts: string[] = [];
   parts.push(`color=c=0x040010:s=${W}x${H}:r=${fps}`);
 
-  // Blob 1 — purple/violet, drifts around top-left
   const p1x  = -Math.round(W * 0.12);
   const p1y  = -Math.round(H * 0.12);
   const p1w  =  Math.round(W * 0.68);
   const p1h  =  Math.round(H * 0.68);
   const p1dx =  Math.round(W * 0.10);
   const p1dy =  Math.round(H * 0.09);
-  parts.push(
-    `drawbox=x='${p1x}+${p1dx}*sin(t*0.30)':y='${p1y}+${p1dy}*sin(t*0.25+0.5)':w=${p1w}:h=${p1h}:color=0x6d28d9@0.55:thickness=fill`,
-  );
+  parts.push(`drawbox=x='${p1x}+${p1dx}*sin(t*0.30)':y='${p1y}+${p1dy}*sin(t*0.25+0.5)':w=${p1w}:h=${p1h}:color=0x6d28d9@0.55:thickness=fill`);
 
-  // Blob 2 — cyan, drifts around bottom-right (opposite phase)
   const p2x  =  Math.round(W * 0.42);
   const p2y  =  Math.round(H * 0.42);
   const p2w  =  Math.round(W * 0.72);
   const p2h  =  Math.round(H * 0.72);
   const p2dx =  Math.round(W * 0.08);
   const p2dy =  Math.round(H * 0.07);
-  parts.push(
-    `drawbox=x='${p2x}+${p2dx}*cos(t*0.22)':y='${p2y}+${p2dy}*sin(t*0.28+1.2)':w=${p2w}:h=${p2h}:color=0x0891b2@0.45:thickness=fill`,
-  );
+  parts.push(`drawbox=x='${p2x}+${p2dx}*cos(t*0.22)':y='${p2y}+${p2dy}*sin(t*0.28+1.2)':w=${p2w}:h=${p2h}:color=0x0891b2@0.45:thickness=fill`);
 
-  // Blob 3 — magenta accent, gentle orbit around centre
   const p3x  =  Math.round(W * 0.26);
   const p3y  =  Math.round(H * 0.22);
   const p3w  =  Math.round(W * 0.48);
   const p3h  =  Math.round(H * 0.56);
   const p3dx =  Math.round(W * 0.06);
   const p3dy =  Math.round(H * 0.06);
-  parts.push(
-    `drawbox=x='${p3x}+${p3dx}*sin(t*0.35+1.0)':y='${p3y}+${p3dy}*cos(t*0.32)':w=${p3w}:h=${p3h}:color=0xc8149e@0.50:thickness=fill`,
-  );
+  parts.push(`drawbox=x='${p3x}+${p3dx}*sin(t*0.35+1.0)':y='${p3y}+${p3dy}*cos(t*0.32)':w=${p3w}:h=${p3h}:color=0xc8149e@0.50:thickness=fill`);
 
-  // Blob 4 — deep indigo accent, top-right counter-drift
   const p4x  =  Math.round(W * 0.44);
   const p4y  = -Math.round(H * 0.08);
   const p4w  =  Math.round(W * 0.65);
   const p4h  =  Math.round(H * 0.55);
   const p4dx =  Math.round(W * 0.07);
   const p4dy =  Math.round(H * 0.06);
-  parts.push(
-    `drawbox=x='${p4x}+${p4dx}*sin(t*0.18+2.0)':y='${p4y}+${p4dy}*cos(t*0.20+0.8)':w=${p4w}:h=${p4h}:color=0x3c00c8@0.40:thickness=fill`,
-  );
+  parts.push(`drawbox=x='${p4x}+${p4dx}*sin(t*0.18+2.0)':y='${p4y}+${p4dy}*cos(t*0.20+0.8)':w=${p4w}:h=${p4h}:color=0x3c00c8@0.40:thickness=fill`);
 
-  // Single gblur pass — O(N) IIR, converts hard rectangle edges into soft glowing blobs.
-  // sigma=60 gives ~180px feather on a 480px-wide frame; steps=2 keeps edges smooth.
   parts.push(`gblur=sigma=60:steps=2`);
   parts.push(`format=yuv420p`);
 
@@ -148,9 +142,9 @@ function buildFFmpegArgs(
     bufsize = "1500k";
   }
 
-  const isHls = inputUrl.includes(".m3u8");
   const args: string[] = ["-loglevel", "info"];
 
+  // ── Input 0: source stream ────────────────────────────────────────────────
   if (sourceType === "camera") {
     const isNetworkUrl =
       inputUrl.startsWith("rtsp://") ||
@@ -173,12 +167,8 @@ function buildFFmpegArgs(
       }
     }
   } else if (sourceType === "youtube") {
-    // YouTube live is almost always HLS — skip reconnect for FLV since the CDN token
-    // expires and reconnecting to the same URL would just loop on 404s.
     args.push("-i", inputUrl);
   } else {
-    // TikTok: signed FLV/HLS CDN URLs expire quickly. Do NOT use -reconnect here —
-    // on a 404 we want FFmpeg to exit immediately so auto-restart fetches a fresh URL.
     args.push(
       "-user_agent",
       "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -189,22 +179,33 @@ function buildFFmpegArgs(
     );
   }
 
+  // ── Input 1: overlay PNG pipe ─────────────────────────────────────────────
+  // Canvas renders overlay frames as PNGs at 10fps → piped via fd 3
+  args.push(
+    "-f", "image2pipe",
+    "-framerate", "10",
+    "-vcodec", "png",
+    "-i", "pipe:3",
+  );
+
   args.push("-threads", "2");
 
-  // Mobile: anchor width → video always touches left/right edges, gradient fills top/bottom only
-  // Desktop: anchor height → video always touches top/bottom edges, gradient fills left/right only
+  // ── Filter graph: gradient bg + scale source + composite overlay ──────────
   const scaleExpr = isVertical
     ? `scale=${scaleW}:trunc(${scaleW}*ih/iw/2)*2,setsar=1`
     : `scale=trunc(${scaleH}*iw/ih/2)*2:${scaleH},setsar=1`;
 
-  const gradientFilter = [
+  const filterGraph = [
     `${buildAnimatedGradient(scaleW, scaleH, fps)}[_bg]`,
     `[0:v]${scaleExpr}[_fg]`,
     `[_bg][_fg]overlay=(W-w)/2:(H-h)/2[_vout]`,
+    // Composite the overlay layer (PNG pipe input) on top
+    `[1:v]scale=${scaleW}:${scaleH}[_ov]`,
+    `[_vout][_ov]overlay=0:0:format=auto[_final]`,
   ].join(";");
 
-  args.push("-filter_complex", gradientFilter);
-  args.push("-map", "[_vout]");
+  args.push("-filter_complex", filterGraph);
+  args.push("-map", "[_final]");
   args.push("-map", "0:a?");
 
   args.push(
@@ -301,6 +302,7 @@ export async function startStream(streamId: string) {
     streamId,
     `Audio: ${stream.muted ? "Muted" : "On"} | Auto-restart: ${stream.autoRestart ? "On" : "Off"}`,
   );
+  sendLog(streamId, `Overlay: burn-in enabled (canvas → FFmpeg pipe)`);
   sendStatus(streamId, "reconnecting");
 
   try {
@@ -332,12 +334,23 @@ export async function startStream(streamId: string) {
     }
 
     const ffmpegArgs = buildFFmpegArgs(stream, inputUrl, outputs, resolvedType);
-    sendLog(streamId, `Launching FFmpeg...`);
+    sendLog(streamId, `Launching FFmpeg with overlay burn-in...`);
 
+    // Spawn with fd 3 as a writable pipe for the overlay renderer
     const ffmpegProc = spawn("ffmpeg", ffmpegArgs, {
-      stdio: ["pipe", "pipe", "pipe"],
+      stdio: ["pipe", "pipe", "pipe", "pipe"],
       env: { ...process.env },
     });
+
+    // Start overlay renderer and pipe its PNG frames into FFmpeg fd 3
+    const isVertical = stream.ratio === "mobile";
+    const overlayW = isVertical ? 480 : 854;
+    const overlayH = isVertical ? 854 : 480;
+    const renderer = new OverlayRenderer(overlayW, overlayH, currentOverlayState);
+    renderer.start(10);
+
+    const overlayPipe = ffmpegProc.stdio[3] as NodeJS.WritableStream;
+    renderer.getStream().pipe(overlayPipe, { end: false });
 
     let gotFrames = false;
     let lastProgressLog = 0;
@@ -368,8 +381,6 @@ export async function startStream(streamId: string) {
           return;
         }
 
-        // Detect expired/invalid CDN URL (TikTok/YouTube signed URLs have short TTLs).
-        // Mark the process so handleProcessExit can restart immediately with a fresh URL.
         if (
           trimmed.includes("HTTP error 404") ||
           trimmed.includes("HTTP error 403") ||
@@ -382,7 +393,6 @@ export async function startStream(streamId: string) {
           return;
         }
 
-        // Suppress noisy-but-harmless lines
         if (
           trimmed.includes("Last message repeated") ||
           trimmed.includes("moov atom not found") ||
@@ -397,6 +407,7 @@ export async function startStream(streamId: string) {
     ffmpegProc.stdout?.on("data", () => {});
 
     ffmpegProc.on("error", (err) => {
+      renderer.stop();
       if (err.message.includes("ENOENT")) {
         sendLog(streamId, `ERROR: ffmpeg not found. Install ffmpeg on your system.`);
       } else {
@@ -407,6 +418,7 @@ export async function startStream(streamId: string) {
     });
 
     ffmpegProc.on("exit", (code, signal) => {
+      renderer.stop();
       sendLog(streamId, `FFmpeg exited (code: ${code}, signal: ${signal})`);
       handleProcessExit(streamId, code);
     });
@@ -420,6 +432,7 @@ export async function startStream(streamId: string) {
 
     activeStreams.set(streamId, {
       ffmpegProcess: ffmpegProc,
+      renderer,
       muted: stream.muted,
       autoRestart: stream.autoRestart,
       watchdog,
@@ -452,14 +465,13 @@ function handleProcessExit(streamId: string, code: number | null) {
   if (!proc) return;
 
   if (proc.watchdog) clearTimeout(proc.watchdog);
+  proc.renderer?.stop();
   activeStreams.delete(streamId);
   try {
     proc.ffmpegProcess?.kill("SIGKILL");
   } catch {}
 
   if (proc.autoRestart && storage.getStream(streamId)) {
-    // URL-expiry failures get a fast retry (3 s) — a fresh signed URL is needed ASAP.
-    // Genuine stream drops use 10 s to give the source time to recover.
     const delay = proc.urlExpired ? 3000 : 10000;
     sendLog(streamId, `Auto-restart enabled. Retrying in ${delay / 1000}s...`);
     sendStatus(streamId, "reconnecting");
@@ -483,6 +495,7 @@ export function stopStream(streamId: string) {
   sendLog(streamId, "Stopping stream...");
   proc.autoRestart = false;
   if (proc.watchdog) clearTimeout(proc.watchdog);
+  proc.renderer?.stop();
 
   try {
     if (proc.ffmpegProcess?.stdin?.writable) {
@@ -492,14 +505,10 @@ export function stopStream(streamId: string) {
   } catch {}
 
   setTimeout(() => {
-    try {
-      proc.ffmpegProcess?.kill("SIGTERM");
-    } catch {}
+    try { proc.ffmpegProcess?.kill("SIGTERM"); } catch {}
   }, 1000);
   setTimeout(() => {
-    try {
-      proc.ffmpegProcess?.kill("SIGKILL");
-    } catch {}
+    try { proc.ffmpegProcess?.kill("SIGKILL"); } catch {}
   }, 5000);
 
   activeStreams.delete(streamId);

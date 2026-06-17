@@ -12,36 +12,46 @@ import {
   toggleMute,
   addWSClient,
   broadcastGlobal,
+  updateStreamOverlays,
 } from "./stream-manager";
 import { getTikTokStreamUrl } from "./tiktok-extractor";
 import { startLiveCountPolling, stopLiveCountPolling, getLiveChatId, fetchLiveChat } from "./youtube-counter";
+import type { OverlayPosition } from "./overlay-renderer";
 
 interface BroadcastState {
   newsActive: boolean;
   newsText: string;
   newsStyle: string;
+  newsPosition: OverlayPosition;
   adActive: boolean;
   adText: string;
   adSub: string;
   adStyle: string;
+  adPosition: OverlayPosition;
   breakActive: boolean;
   breakText: string;
   breakStyle: string;
   chatStyle: string;
+  statsActive: boolean;
+  statsPosition: OverlayPosition;
 }
 
 let broadcastState: BroadcastState = {
   newsActive: false,
   newsText: "Welcome to the live stream! Stay tuned for more updates.",
   newsStyle: "Ticker",
+  newsPosition: { x: 0, y: 95 },
   adActive: false,
   adText: "Big Sale — 50% Off Today Only!",
   adSub: "Use code LIVE at checkout.",
   adStyle: "Banner",
+  adPosition: { x: 0, y: 0 },
   breakActive: false,
   breakText: "Be right back — taking a short break!",
   breakStyle: "Countdown",
   chatStyle: "TV",
+  statsActive: true,
+  statsPosition: { x: 2, y: 2 },
 };
 
 declare module "express-session" {
@@ -284,7 +294,6 @@ export async function registerBintunetRoutes(
     }
   );
 
-  // Camera view page token — returns a short-lived token for the public camera chat page
   const cameraTokens = new Map<string, { streamId: string; expires: number }>();
 
   app.get(
@@ -307,7 +316,6 @@ export async function registerBintunetRoutes(
     }
   );
 
-  // Public camera chat page data — no auth required (token-based)
   app.get(
     "/api/camera/:token",
     async (req: Request, res: Response): Promise<void> => {
@@ -330,7 +338,6 @@ export async function registerBintunetRoutes(
     }
   );
 
-  // Live chat fetch endpoint (also public via token for camera page)
   app.get(
     "/api/streams/:id/chat",
     requireAuth,
@@ -350,7 +357,6 @@ export async function registerBintunetRoutes(
     }
   );
 
-  // Camera page chat (token-based, no session required)
   app.get(
     "/api/camera/:token/chat",
     async (req: Request, res: Response): Promise<void> => {
@@ -373,14 +379,32 @@ export async function registerBintunetRoutes(
     }
   );
 
-  // ── Broadcast state ─────────────────────────────────────────────────────
+  // ── Broadcast state ──────────────────────────────────────────────────────
   app.get("/api/broadcast", (_req: Request, res: Response): void => {
     res.json(broadcastState);
   });
 
   app.post("/api/broadcast", requireAuth, (req: Request, res: Response): void => {
     broadcastState = { ...broadcastState, ...req.body };
+    // Push to WebSocket clients (for optional /broadcast stage page)
     broadcastGlobal("broadcast", broadcastState);
+    // Push to all active FFmpeg overlay renderers immediately
+    updateStreamOverlays({
+      newsActive:   broadcastState.newsActive,
+      newsText:     broadcastState.newsText,
+      newsStyle:    broadcastState.newsStyle,
+      newsPosition: broadcastState.newsPosition,
+      adActive:     broadcastState.adActive,
+      adText:       broadcastState.adText,
+      adSub:        broadcastState.adSub,
+      adStyle:      broadcastState.adStyle,
+      adPosition:   broadcastState.adPosition,
+      breakActive:  broadcastState.breakActive,
+      breakText:    broadcastState.breakText,
+      breakStyle:   broadcastState.breakStyle,
+      statsActive:  broadcastState.statsActive,
+      statsPosition: broadcastState.statsPosition,
+    });
     res.json(broadcastState);
   });
 

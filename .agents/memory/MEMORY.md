@@ -1,2 +1,3 @@
 - [BintuNet port](bintunet-port.md) — no OpenAPI/DB; direct fetch + in-memory; WebSocket needs `/ws` in artifact.toml paths.
 - [Overlay removed](overlay-removed.md) — all overlay code was fully stripped; StreamConfig is now a lean 13-field type with no overlay fields.
+- [Canvas overlay burn-in](canvas-overlay.md) — overlays burn into FFmpeg via @napi-rs/canvas PNG pipe on fd 3; must mark @napi-rs/canvas external in build.mjs.
