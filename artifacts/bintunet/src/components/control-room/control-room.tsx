@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import {
   Newspaper, Megaphone, Coffee, MessageSquare, BarChart2, Users,
   ChevronDown, ChevronUp, Radio, ExternalLink, Play, Square, Image,
-  Monitor, Smartphone,
+  Monitor, Smartphone, X,
 } from "lucide-react";
 import { StatsPanel } from "./stats-panel";
 
@@ -61,12 +61,10 @@ interface BroadcastState {
   chatBurnActive: boolean;
   chatBurnStyle: string;
   chatBurnPosition: OverlayPosition;
-  // Background gradient
   bgGradientActive: boolean;
   bgGradient1: string;
   bgGradient2: string;
   bgGradientOpacity: number;
-  // Mobile position overrides
   mobileStatsPosition: OverlayPosition;
   mobileSubsPosition: OverlayPosition;
   mobileChatBurnPosition: OverlayPosition;
@@ -110,6 +108,8 @@ async function pushBroadcast(patch: Partial<BroadcastState>) {
     });
   } catch {}
 }
+
+// ── Shared UI components ────────────────────────────────────────────────────
 
 function StylePills({ styles, current, accent, onSelect }: {
   styles: readonly string[];
@@ -225,12 +225,38 @@ function EditModeToggle({ mode, onChange }: { mode: EditMode; onChange: (m: Edit
   );
 }
 
-function ToggleButton({ active, onActivate, onDeactivate, accent }: {
+/**
+ * Go Live button with 3-second countdown.
+ * - Activating: shows countdown, then applies.
+ * - Deactivating: applies immediately.
+ */
+function ToggleButton({ active, onActivate, onDeactivate, accent, countdownSecs, onCancel }: {
   active: boolean;
   onActivate: () => void;
   onDeactivate: () => void;
   accent: string;
+  countdownSecs?: number | null;
+  onCancel?: () => void;
 }) {
+  if (countdownSecs != null && countdownSecs > 0) {
+    return (
+      <button
+        onClick={onCancel}
+        style={{
+          display: "flex", alignItems: "center", gap: 6,
+          padding: "5px 14px", borderRadius: 8, fontSize: 11, fontWeight: 700, cursor: "pointer",
+          border: "1px solid rgba(251,191,36,0.55)",
+          background: "rgba(251,191,36,0.12)",
+          color: "#fbbf24",
+          transition: "all 0.2s ease", flexShrink: 0,
+          animation: "cr-fade-in 0.2s ease",
+        }}
+      >
+        <X size={10} />
+        Going live in {countdownSecs}s — tap to cancel
+      </button>
+    );
+  }
   return (
     <button
       onClick={() => active ? onDeactivate() : onActivate()}
@@ -275,10 +301,14 @@ function SectionDivider({ label }: { label: string }) {
   );
 }
 
+// ── Main component ──────────────────────────────────────────────────────────
+
 export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomProps) {
   const [activeTab, setActiveTab] = useState<Tab>("stats");
   const [collapsed, setCollapsed] = useState(false);
   const [editMode, setEditMode] = useState<EditMode>("desktop");
+
+  // Local UI state — changes here are NOT pushed to the server until Go Live is tapped
   const [bs, setBs] = useState<BroadcastState>({
     newsActive: false, newsText: "Welcome to the live stream! Stay tuned for more updates.", newsStyle: "Ticker",
     newsPosition: { x: 0, y: 95 },
@@ -289,15 +319,22 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
     statsActive: true, statsPosition: { x: 2, y: 2 },
     subsOverlayActive: false, subsStyle: "HUD", subsPosition: { x: 72, y: 2 }, subsGoal: 1000000,
     chatBurnActive: false, chatBurnStyle: "Bubble", chatBurnPosition: { x: 2, y: 62 },
-    bgGradientActive: false, bgGradient1: "#0f0c29", bgGradient2: "#302b63", bgGradientOpacity: 0.55,
+    bgGradientActive: false, bgGradient1: "#0f0c29", bgGradient2: "#302b63", bgGradientOpacity: 1.0,
     mobileStatsPosition: { x: 2, y: 2 },
     mobileSubsPosition: { x: 60, y: 2 },
     mobileChatBurnPosition: { x: 2, y: 55 },
     mobileNewsPosition: { x: 0, y: 92 },
     mobileAdPosition: { x: 0, y: 0 },
   });
-  const debounceRef = useRef<NodeJS.Timeout | null>(null);
 
+  // Per-element countdown: key → seconds remaining
+  const [countdowns, setCountdowns] = useState<Record<string, number>>({});
+  // Per-element patch to push when countdown hits 0
+  const pendingPatchRef = useRef<Record<string, Partial<BroadcastState>>>({});
+  // Per-element revert patch (to undo optimistic update on cancel)
+  const revertPatchRef = useRef<Record<string, Partial<BroadcastState>>>({});
+
+  // Sync state from server on mount
   useEffect(() => {
     fetch("/api/broadcast", { credentials: "include" })
       .then((r) => r.json())
@@ -305,18 +342,89 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
       .catch(() => {});
   }, []);
 
+  // Tick all active countdowns every second
+  useEffect(() => {
+    const activeKeys = Object.keys(countdowns).filter((k) => countdowns[k] > 0);
+    if (activeKeys.length === 0) return;
+    const t = setTimeout(() => {
+      setCountdowns((prev) => {
+        const next = { ...prev };
+        for (const k of activeKeys) {
+          next[k] = Math.max(0, (prev[k] ?? 0) - 1);
+        }
+        return next;
+      });
+    }, 1000);
+    return () => clearTimeout(t);
+  }, [countdowns]);
+
+  // Fire push when a countdown hits 0
+  useEffect(() => {
+    const fired = Object.keys(countdowns).filter((k) => countdowns[k] === 0);
+    if (fired.length === 0) return;
+    for (const k of fired) {
+      const patch = pendingPatchRef.current[k];
+      if (patch) {
+        pushBroadcast(patch);
+        delete pendingPatchRef.current[k];
+        delete revertPatchRef.current[k];
+      }
+    }
+    setCountdowns((prev) => {
+      const next = { ...prev };
+      for (const k of fired) delete next[k];
+      return next;
+    });
+  }, [countdowns]);
+
+  /**
+   * Start a 3-second countdown for key, then push patch.
+   * Also applies patch optimistically to local state.
+   */
+  const goLive = useCallback((key: string, patch: Partial<BroadcastState>) => {
+    // Save revert patch (current values of the keys in patch)
+    const revert: Partial<BroadcastState> = {};
+    for (const k in patch) {
+      (revert as any)[k] = (bs as any)[k];
+    }
+    revertPatchRef.current[key] = revert;
+    pendingPatchRef.current[key] = patch;
+
+    // Optimistically reflect the activation in local state
+    setBs((prev) => ({ ...prev, ...patch }));
+    setCountdowns((prev) => ({ ...prev, [key]: 3 }));
+  }, [bs]);
+
+  /** Cancel a pending countdown and revert the optimistic update */
+  const cancelGoLive = useCallback((key: string) => {
+    const revert = revertPatchRef.current[key];
+    if (revert) setBs((prev) => ({ ...prev, ...revert }));
+    delete pendingPatchRef.current[key];
+    delete revertPatchRef.current[key];
+    setCountdowns((prev) => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  }, []);
+
+  /** Immediate push (for deactivation — always instant) */
+  const stopOverlay = useCallback((patch: Partial<BroadcastState>) => {
+    setBs((prev) => ({ ...prev, ...patch }));
+    pushBroadcast(patch);
+  }, []);
+
+  /** Local-only state update (no server push — staged for Go Live) */
+  const localUpdate = useCallback((patch: Partial<BroadcastState>) => {
+    setBs((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  /** Immediate push for non-go-live settings (stage chat style) */
   const update = useCallback((patch: Partial<BroadcastState>) => {
     setBs((prev) => ({ ...prev, ...patch }));
     pushBroadcast(patch);
   }, []);
 
-  const updateSlider = useCallback((patch: Partial<BroadcastState>) => {
-    setBs((prev) => ({ ...prev, ...patch }));
-    if (debounceRef.current) clearTimeout(debounceRef.current);
-    debounceRef.current = setTimeout(() => pushBroadcast(patch), 150);
-  }, []);
-
-  // Returns the correct position key for the current editMode
   const posKey = (base: "statsPosition" | "subsPosition" | "chatBurnPosition" | "newsPosition" | "adPosition") => {
     if (editMode === "desktop") return base;
     const capped = base.charAt(0).toUpperCase() + base.slice(1);
@@ -325,7 +433,7 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
   const getPos = (base: "statsPosition" | "subsPosition" | "chatBurnPosition" | "newsPosition" | "adPosition"): OverlayPosition =>
     (bs as any)[posKey(base)] as OverlayPosition;
   const setPos = (base: "statsPosition" | "subsPosition" | "chatBurnPosition" | "newsPosition" | "adPosition") =>
-    (p: OverlayPosition) => updateSlider({ [posKey(base)]: p } as any);
+    (p: OverlayPosition) => localUpdate({ [posKey(base)]: p } as any);
 
   const activeStreams = streams.filter((s) => s.status === "streaming");
   const activeStreamCount = activeStreams.length;
@@ -335,12 +443,13 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
   const currentTab = TABS.find((t) => t.id === activeTab)!;
   const allChatMessages = activeStreams.flatMap((s) => streamChat[s.id] || [])
     .sort((a, b) => new Date(a.publishedAt).getTime() - new Date(b.publishedAt).getTime());
-
-  const stageUrl = `${window.location.origin}/broadcast`;
   const hasSubs = activeStreams.some((s) => streamStats[s.id]?.subs);
+  const stageUrl = `${window.location.origin}/broadcast`;
 
-  // Tabs where position sliders appear — show the mode toggle
   const positionTabs: Tab[] = ["stats", "subs", "chat", "news", "ads"];
+
+  // ── Pending badge ─────────────────────────────────────────────────────────
+  const hasPendingCountdown = Object.keys(countdowns).length > 0;
 
   return (
     <div style={{
@@ -351,6 +460,7 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
       boxShadow: "0 16px 64px rgba(0,0,0,0.5)",
       marginBottom: 8,
     }}>
+
       {/* Header */}
       <div style={{
         display: "flex", alignItems: "center", justifyContent: "space-between",
@@ -435,7 +545,20 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
       {!collapsed && (
         <div style={{ padding: "16px 18px", animation: "cr-slide-down 0.25s ease forwards" }}>
 
-          {/* Desktop / Mobile toggle — shown on tabs with position sliders */}
+          {/* Staged changes banner */}
+          {hasPendingCountdown && (
+            <div style={{
+              display: "flex", alignItems: "center", gap: 8, marginBottom: 12,
+              padding: "8px 12px", borderRadius: 8,
+              background: "rgba(251,191,36,0.07)", border: "1px solid rgba(251,191,36,0.2)",
+              fontSize: 11, color: "#fbbf24", fontWeight: 600,
+            }}>
+              <div style={{ width: 6, height: 6, borderRadius: "50%", background: "#fbbf24", animation: "cr-pulse 0.8s infinite" }} />
+              Applying to live stream in progress…
+            </div>
+          )}
+
+          {/* Desktop / Mobile toggle */}
           {positionTabs.includes(activeTab) && (
             <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 12 }}>
               <EditModeToggle mode={editMode} onChange={setEditMode} />
@@ -457,25 +580,17 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
               )}
               <div>
                 <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 8, textTransform: "uppercase", letterSpacing: "0.07em" }}>Style</div>
-                <StylePills styles={SUB_STYLES} current={bs.subsStyle} accent="#818cf8" onSelect={(s) => update({ subsStyle: s })} />
+                <StylePills styles={SUB_STYLES} current={bs.subsStyle} accent="#818cf8" onSelect={(s) => localUpdate({ subsStyle: s })} />
               </div>
 
               {bs.subsStyle === "Goal" && (
                 <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                   <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", textTransform: "uppercase", letterSpacing: "0.07em" }}>Subscriber Goal</div>
-                  <div style={{ display: "flex", gap: 8 }}>
-                    <NumberInput
-                      value={bs.subsGoal}
-                      onChange={(v) => setBs((p) => ({ ...p, subsGoal: v }))}
-                      placeholder="e.g. 1000000"
-                    />
-                    <button
-                      onClick={() => pushBroadcast({ subsGoal: bs.subsGoal })}
-                      style={{ padding: "7px 14px", borderRadius: 8, background: "rgba(255,255,255,0.08)", border: "1px solid rgba(255,255,255,0.12)", color: "#fff", fontSize: 11, fontWeight: 700, cursor: "pointer" }}
-                    >
-                      Set
-                    </button>
-                  </div>
+                  <NumberInput
+                    value={bs.subsGoal}
+                    onChange={(v) => localUpdate({ subsGoal: v })}
+                    placeholder="e.g. 1000000"
+                  />
                 </div>
               )}
 
@@ -490,14 +605,22 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                 <ToggleButton
                   active={bs.subsOverlayActive}
                   accent="#818cf8"
-                  onActivate={() => update({ subsOverlayActive: true })}
-                  onDeactivate={() => update({ subsOverlayActive: false })}
+                  countdownSecs={countdowns["subs"]}
+                  onCancel={() => cancelGoLive("subs")}
+                  onActivate={() => goLive("subs", {
+                    subsOverlayActive: true,
+                    subsStyle: bs.subsStyle,
+                    subsPosition: bs.subsPosition,
+                    mobileSubsPosition: bs.mobileSubsPosition,
+                    subsGoal: bs.subsGoal,
+                  })}
+                  onDeactivate={() => stopOverlay({ subsOverlayActive: false })}
                 />
                 <LiveBadge label={`${bs.subsStyle} sub counter`} active={bs.subsOverlayActive} accent="#818cf8" />
               </div>
 
               <div style={{ padding: "9px 14px", borderRadius: 8, background: "rgba(129,140,248,0.06)", border: "1px solid rgba(129,140,248,0.15)", fontSize: 11, color: "rgba(255,255,255,0.4)", lineHeight: 1.5 }}>
-                Subscriber count styles: <strong style={{ color: "#818cf8" }}>HUD</strong> — compact badge · <strong style={{ color: "#818cf8" }}>Minimal</strong> — clean big number · <strong style={{ color: "#818cf8" }}>Animated</strong> — pulsing glow · <strong style={{ color: "#818cf8" }}>Card</strong> — StreamYard badge · <strong style={{ color: "#818cf8" }}>Goal</strong> — progress bar
+                Style changes are staged — tap <strong style={{ color: "#818cf8" }}>Go Live</strong> to apply them with a 3-second delay.
               </div>
             </div>
           )}
@@ -537,14 +660,23 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                 Burn chat messages directly into the video so viewers on <strong style={{ color: "#fff" }}>YouTube &amp; Facebook</strong> see them.
               </div>
               <div>
-                <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 8, textTransform: "uppercase", letterSpacing: "0.07em" }}>Chat Burn Style</div>
-                <StylePills styles={CHAT_BURN_STYLES} current={bs.chatBurnStyle} accent="#34d399" onSelect={(s) => update({ chatBurnStyle: s })} />
+                <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 8, textTransform: "uppercase", letterSpacing: "0.07em" }}>
+                  Chat Burn Style
+                  {editMode === "mobile" && (
+                    <span style={{ marginLeft: 6, color: "#a78bfa", fontWeight: 500 }}>(mobile layout applies)</span>
+                  )}
+                </div>
+                <StylePills styles={CHAT_BURN_STYLES} current={bs.chatBurnStyle} accent="#34d399" onSelect={(s) => localUpdate({ chatBurnStyle: s })} />
               </div>
 
               <div style={{ padding: "10px 14px", borderRadius: 8, background: "rgba(52,211,153,0.06)", border: "1px solid rgba(52,211,153,0.14)", fontSize: 11, color: "rgba(255,255,255,0.4)", lineHeight: 1.5 }}>
-                {bs.chatBurnStyle === "Bubble" && "Messenger-style bubbles · avatar + name + message · last 4 messages shown"}
+                {bs.chatBurnStyle === "Bubble" && (
+                  <>Messenger-style bubbles · {editMode === "mobile" ? <strong style={{ color: "#34d399" }}>mobile: full-width bubbles with colour accent bar</strong> : "avatar + name + message · last 4 messages"}</>
+                )}
                 {bs.chatBurnStyle === "Float" && "TikTok-style · messages float upward and fade out over 5 s"}
-                {bs.chatBurnStyle === "Sidebar" && "Vertical panel · YouTube-style feed · last 8 messages listed"}
+                {bs.chatBurnStyle === "Sidebar" && (
+                  <>Vertical panel · {editMode === "mobile" ? <strong style={{ color: "#34d399" }}>mobile: wide panel suited for portrait canvas</strong> : "YouTube-style feed · last 8 messages"}</>
+                )}
                 {bs.chatBurnStyle === "Highlight" && "Large centered popup · shows the latest single message prominently"}
                 {bs.chatBurnStyle === "Ticker" && "Horizontal scrolling bar · all recent messages as a news-ticker feed"}
               </div>
@@ -560,8 +692,15 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                 <ToggleButton
                   active={bs.chatBurnActive}
                   accent="#34d399"
-                  onActivate={() => update({ chatBurnActive: true })}
-                  onDeactivate={() => update({ chatBurnActive: false })}
+                  countdownSecs={countdowns["chat"]}
+                  onCancel={() => cancelGoLive("chat")}
+                  onActivate={() => goLive("chat", {
+                    chatBurnActive: true,
+                    chatBurnStyle: bs.chatBurnStyle,
+                    chatBurnPosition: bs.chatBurnPosition,
+                    mobileChatBurnPosition: bs.mobileChatBurnPosition,
+                  })}
+                  onDeactivate={() => stopOverlay({ chatBurnActive: false })}
                 />
                 <LiveBadge label={`${bs.chatBurnStyle} chat burn`} active={bs.chatBurnActive} accent="#34d399" />
               </div>
@@ -571,18 +710,14 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
           {/* ── NEWS ── */}
           {activeTab === "news" && (
             <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              <div style={{ display: "flex", gap: 8 }}>
-                <TextInput value={bs.newsText} onChange={(v) => setBs((p) => ({ ...p, newsText: v }))} placeholder="News headline text..." />
-                <button
-                  onClick={() => pushBroadcast({ newsText: bs.newsText })}
-                  style={{ padding: "7px 14px", borderRadius: 8, background: "rgba(255,255,255,0.08)", border: "1px solid rgba(255,255,255,0.12)", color: "#fff", fontSize: 11, fontWeight: 700, cursor: "pointer" }}
-                >
-                  Update
-                </button>
-              </div>
+              <TextInput
+                value={bs.newsText}
+                onChange={(v) => localUpdate({ newsText: v })}
+                placeholder="News headline text…"
+              />
               <div>
                 <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 8, textTransform: "uppercase", letterSpacing: "0.07em" }}>Style</div>
-                <StylePills styles={NEWS_STYLES} current={bs.newsStyle} accent="#667eea" onSelect={(s) => update({ newsStyle: s })} />
+                <StylePills styles={NEWS_STYLES} current={bs.newsStyle} accent="#667eea" onSelect={(s) => localUpdate({ newsStyle: s })} />
               </div>
               <PositionSliders
                 pos={getPos("newsPosition")}
@@ -590,12 +725,23 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                 accent="#667eea"
                 onChange={setPos("newsPosition")}
               />
+              <div style={{ padding: "8px 12px", borderRadius: 7, background: "rgba(102,126,234,0.06)", border: "1px solid rgba(102,126,234,0.15)", fontSize: 11, color: "rgba(255,255,255,0.38)", lineHeight: 1.5 }}>
+                Text and style are staged — applied when you tap <strong style={{ color: "#667eea" }}>Go Live</strong>.
+              </div>
               <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
                 <ToggleButton
                   active={bs.newsActive}
                   accent="#667eea"
-                  onActivate={() => update({ newsActive: true })}
-                  onDeactivate={() => update({ newsActive: false })}
+                  countdownSecs={countdowns["news"]}
+                  onCancel={() => cancelGoLive("news")}
+                  onActivate={() => goLive("news", {
+                    newsActive: true,
+                    newsText: bs.newsText,
+                    newsStyle: bs.newsStyle,
+                    newsPosition: bs.newsPosition,
+                    mobileNewsPosition: bs.mobileNewsPosition,
+                  })}
+                  onDeactivate={() => stopOverlay({ newsActive: false })}
                 />
                 <LiveBadge label={`${bs.newsStyle} ticker`} active={bs.newsActive} accent="#667eea" />
               </div>
@@ -605,21 +751,11 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
           {/* ── ADS ── */}
           {activeTab === "ads" && (
             <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              <div style={{ display: "flex", gap: 8 }}>
-                <TextInput value={bs.adText} onChange={(v) => setBs((p) => ({ ...p, adText: v }))} placeholder="Ad headline..." />
-              </div>
-              <div style={{ display: "flex", gap: 8 }}>
-                <TextInput value={bs.adSub} onChange={(v) => setBs((p) => ({ ...p, adSub: v }))} placeholder="Sub-caption (e.g. use code LIVE)..." />
-                <button
-                  onClick={() => pushBroadcast({ adText: bs.adText, adSub: bs.adSub })}
-                  style={{ padding: "7px 14px", borderRadius: 8, background: "rgba(255,255,255,0.08)", border: "1px solid rgba(255,255,255,0.12)", color: "#fff", fontSize: 11, fontWeight: 700, cursor: "pointer" }}
-                >
-                  Update
-                </button>
-              </div>
+              <TextInput value={bs.adText} onChange={(v) => localUpdate({ adText: v })} placeholder="Ad headline…" />
+              <TextInput value={bs.adSub} onChange={(v) => localUpdate({ adSub: v })} placeholder="Sub-caption (e.g. use code LIVE)…" />
               <div>
                 <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 8, textTransform: "uppercase", letterSpacing: "0.07em" }}>Style</div>
-                <StylePills styles={AD_STYLES} current={bs.adStyle} accent="#f093fb" onSelect={(s) => update({ adStyle: s })} />
+                <StylePills styles={AD_STYLES} current={bs.adStyle} accent="#f093fb" onSelect={(s) => localUpdate({ adStyle: s })} />
               </div>
               <PositionSliders
                 pos={getPos("adPosition")}
@@ -627,12 +763,24 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                 accent="#f093fb"
                 onChange={setPos("adPosition")}
               />
+              <div style={{ padding: "8px 12px", borderRadius: 7, background: "rgba(240,147,251,0.06)", border: "1px solid rgba(240,147,251,0.15)", fontSize: 11, color: "rgba(255,255,255,0.38)", lineHeight: 1.5 }}>
+                Text and style are staged — applied when you tap <strong style={{ color: "#f093fb" }}>Go Live</strong>.
+              </div>
               <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
                 <ToggleButton
                   active={bs.adActive}
                   accent="#f093fb"
-                  onActivate={() => update({ adActive: true })}
-                  onDeactivate={() => update({ adActive: false })}
+                  countdownSecs={countdowns["ads"]}
+                  onCancel={() => cancelGoLive("ads")}
+                  onActivate={() => goLive("ads", {
+                    adActive: true,
+                    adText: bs.adText,
+                    adSub: bs.adSub,
+                    adStyle: bs.adStyle,
+                    adPosition: bs.adPosition,
+                    mobileAdPosition: bs.mobileAdPosition,
+                  })}
+                  onDeactivate={() => stopOverlay({ adActive: false })}
                 />
                 <LiveBadge label={`${bs.adStyle} ad`} active={bs.adActive} accent="#f093fb" />
               </div>
@@ -642,25 +790,26 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
           {/* ── BREAK ── */}
           {activeTab === "break" && (
             <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              <div style={{ display: "flex", gap: 8 }}>
-                <TextInput value={bs.breakText} onChange={(v) => setBs((p) => ({ ...p, breakText: v }))} placeholder="Break message..." />
-                <button
-                  onClick={() => pushBroadcast({ breakText: bs.breakText })}
-                  style={{ padding: "7px 14px", borderRadius: 8, background: "rgba(255,255,255,0.08)", border: "1px solid rgba(255,255,255,0.12)", color: "#fff", fontSize: 11, fontWeight: 700, cursor: "pointer" }}
-                >
-                  Update
-                </button>
-              </div>
+              <TextInput value={bs.breakText} onChange={(v) => localUpdate({ breakText: v })} placeholder="Break message…" />
               <div>
                 <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 8, textTransform: "uppercase", letterSpacing: "0.07em" }}>Break Style</div>
-                <StylePills styles={BREAK_STYLES} current={bs.breakStyle} accent="#f59e0b" onSelect={(s) => update({ breakStyle: s })} />
+                <StylePills styles={BREAK_STYLES} current={bs.breakStyle} accent="#f59e0b" onSelect={(s) => localUpdate({ breakStyle: s })} />
+              </div>
+              <div style={{ padding: "8px 12px", borderRadius: 7, background: "rgba(245,158,11,0.06)", border: "1px solid rgba(245,158,11,0.15)", fontSize: 11, color: "rgba(255,255,255,0.38)", lineHeight: 1.5 }}>
+                Break style and message are staged — tap <strong style={{ color: "#f59e0b" }}>Go Live</strong> to put the stream on break with a 3-second warning.
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
                 <ToggleButton
                   active={bs.breakActive}
                   accent="#f59e0b"
-                  onActivate={() => update({ breakActive: true })}
-                  onDeactivate={() => update({ breakActive: false })}
+                  countdownSecs={countdowns["break"]}
+                  onCancel={() => cancelGoLive("break")}
+                  onActivate={() => goLive("break", {
+                    breakActive: true,
+                    breakText: bs.breakText,
+                    breakStyle: bs.breakStyle,
+                  })}
+                  onDeactivate={() => stopOverlay({ breakActive: false })}
                 />
                 <LiveBadge label={`${bs.breakStyle} break screen`} active={bs.breakActive} accent="#f59e0b" />
               </div>
@@ -671,7 +820,7 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
           {activeTab === "bg" && (
             <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
               <div style={{ color: "rgba(255,255,255,0.5)", fontSize: 12, lineHeight: 1.6 }}>
-                Overlay a colour gradient wash directly on the video output. Use it as a subtle tint, a cinematic look, or a full background for portrait streams.
+                Add a gradient behind the video — visible in the letterbox bars when the source doesn't fill the full frame. Does not affect the video content itself.
               </div>
 
               {/* Gradient preview swatch */}
@@ -687,7 +836,7 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                     position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center",
                     fontSize: 11, color: "rgba(255,255,255,0.5)", fontWeight: 600,
                   }}>
-                    Preview (disabled)
+                    Preview (tap Go Live to activate)
                   </div>
                 )}
               </div>
@@ -703,7 +852,7 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                       <input
                         type="color"
                         value={(bs as any)[field]}
-                        onChange={(e) => updateSlider({ [field]: e.target.value } as any)}
+                        onChange={(e) => localUpdate({ [field]: e.target.value } as any)}
                         style={{ width: 34, height: 30, borderRadius: 6, border: "1px solid rgba(255,255,255,0.12)", cursor: "pointer", background: "none" }}
                       />
                       <span style={{ fontSize: 11, fontFamily: "monospace", color: "rgba(255,255,255,0.5)" }}>
@@ -717,14 +866,14 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
               {/* Opacity slider */}
               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", textTransform: "uppercase", letterSpacing: "0.07em" }}>
-                  Opacity
+                  Opacity (in bars)
                 </div>
                 <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                   <input
                     type="range"
-                    min={0.05} max={1} step={0.05}
+                    min={0.1} max={1} step={0.05}
                     value={bs.bgGradientOpacity}
-                    onChange={(e) => updateSlider({ bgGradientOpacity: Number(e.target.value) })}
+                    onChange={(e) => localUpdate({ bgGradientOpacity: Number(e.target.value) })}
                     style={{ flex: 1, accentColor: "#fb7185", cursor: "pointer" }}
                   />
                   <span style={{ fontSize: 11, color: "rgba(255,255,255,0.5)", width: 36, textAlign: "right" }}>
@@ -746,7 +895,7 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                 ].map((preset) => (
                   <button
                     key={preset.label}
-                    onClick={() => updateSlider({ bgGradient1: preset.c1, bgGradient2: preset.c2 })}
+                    onClick={() => localUpdate({ bgGradient1: preset.c1, bgGradient2: preset.c2 })}
                     style={{
                       display: "flex", alignItems: "center", gap: 6,
                       padding: "4px 10px", borderRadius: 20, cursor: "pointer",
@@ -770,14 +919,21 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                 <ToggleButton
                   active={bs.bgGradientActive}
                   accent="#fb7185"
-                  onActivate={() => update({ bgGradientActive: true })}
-                  onDeactivate={() => update({ bgGradientActive: false })}
+                  countdownSecs={countdowns["bg"]}
+                  onCancel={() => cancelGoLive("bg")}
+                  onActivate={() => goLive("bg", {
+                    bgGradientActive: true,
+                    bgGradient1: bs.bgGradient1,
+                    bgGradient2: bs.bgGradient2,
+                    bgGradientOpacity: bs.bgGradientOpacity,
+                  })}
+                  onDeactivate={() => stopOverlay({ bgGradientActive: false })}
                 />
                 <LiveBadge label="Background gradient" active={bs.bgGradientActive} accent="#fb7185" />
               </div>
 
               <div style={{ padding: "9px 14px", borderRadius: 8, background: "rgba(251,113,133,0.06)", border: "1px solid rgba(251,113,133,0.15)", fontSize: 11, color: "rgba(255,255,255,0.4)", lineHeight: 1.6 }}>
-                The gradient is burned into every frame of the re-streamed video. Lower opacity = subtle colour tint. Higher opacity = full background cover. It fades out automatically when a break screen is active.
+                The gradient fills the background pipe behind the video. It is visible in letterbox bars (e.g. when a portrait source is streamed to a landscape output). Break screens always cover the entire frame and take precedence.
               </div>
             </div>
           )}

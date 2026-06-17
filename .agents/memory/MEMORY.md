@@ -2,4 +2,5 @@
 - [Overlay removed](overlay-removed.md) — all overlay code was fully stripped; StreamConfig is now a lean 13-field type with no overlay fields.
 - [Canvas overlay burn-in](canvas-overlay.md) — overlays burn into FFmpeg via @napi-rs/canvas PNG pipe on fd 3; must mark @napi-rs/canvas external in build.mjs.
 - [TikTok dual-extractor](tiktok-extractor.md) — streamlink first, yt-dlp auto-fallback; both must return "NOT_LIVE" sentinel for "not live" errors vs generic failures.
-- [Overlay desktop-mobile positions](overlay-positions.md) — OverlayRenderer takes isVertical param; pos() helper picks mobile*Position fields for portrait streams; BroadcastState carries both sets.
+- [Dual overlay pipe architecture](dual-overlay-pipe.md) — two overlay renderers: bg (fd 3, gradient behind video) and ui (fd 4, chat/news/stats/break on top). Video is letterboxed with transparent padding (yuva420p) so gradient shows through bars. FFmpeg: [bg][letterboxed_vid]overlay → [composed][ui]overlay → final. OverlayRenderer takes renderMode: 'bg'|'ui'.
+- [Control room staged state](control-room-staged.md) — Go Live buttons have 3s countdown (goLive fn + countdowns state). Deactivation is immediate. localUpdate() for staged changes; update() for immediate push (stage chat style only). pendingPatchRef + revertPatchRef handle cancel.

@@ -469,7 +469,8 @@ function handleProcessExit(streamId: string, code: number | null) {
   if (!proc) return;
 
   if (proc.watchdog) clearTimeout(proc.watchdog);
-  proc.renderer?.stop();
+  proc.bgRenderer?.stop();
+  proc.uiRenderer?.stop();
   activeStreams.delete(streamId);
   try {
     proc.ffmpegProcess?.kill("SIGKILL");
@@ -504,7 +505,8 @@ export function stopStream(streamId: string) {
   proc.autoRestart = false;
   clearCameraLink(streamId);
   if (proc.watchdog) clearTimeout(proc.watchdog);
-  proc.renderer?.stop();
+  proc.bgRenderer?.stop();
+  proc.uiRenderer?.stop();
 
   try {
     if (proc.ffmpegProcess?.stdin?.writable) {
