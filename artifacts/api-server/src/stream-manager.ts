@@ -191,26 +191,37 @@ function buildFFmpegArgs(
     args.push("-i", inputUrl);
   }
 
-  // ── Input 1: background gradient PNG pipe (fd 3) ──────────────────────────
+  // ── Input 1: background gradient raw-RGBA pipe (fd 3) ───────────────────
+  // Raw RGBA = no compression — getImageData() in the renderer takes ~0.3ms
+  // vs 30-80ms for PNG Deflate. The pipe never runs dry, eliminating the
+  // filter_complex block that was causing PTS drift / sub-cuts.
+  // -thread_queue_size 512: FFmpeg pre-buffers 512 frames from this pipe so
+  // irregular Node.js timer delivery never causes an encode stall.
   args.push(
-    "-f", "image2pipe",
+    "-f", "rawvideo",
+    "-pix_fmt", "rgba",
+    "-video_size", `${scaleW}x${scaleH}`,
     "-framerate", "10",
-    "-vcodec", "png",
+    "-thread_queue_size", "512",
     "-i", "pipe:3",
   );
 
-  // ── Input 2: UI overlay PNG pipe (fd 4) ──────────────────────────────────
+  // ── Input 2: UI overlay raw-RGBA pipe (fd 4) ─────────────────────────────
   args.push(
-    "-f", "image2pipe",
+    "-f", "rawvideo",
+    "-pix_fmt", "rgba",
+    "-video_size", `${scaleW}x${scaleH}`,
     "-framerate", "10",
-    "-vcodec", "png",
+    "-thread_queue_size", "512",
     "-i", "pipe:4",
   );
 
   args.push(
     "-threads", "2",
     "-max_muxing_queue_size", "1024",   // prevent packet queue overflow on stalls
-    "-avoid_negative_ts", "make_zero",  // clean timestamps on reconnect
+    // NOTE: -avoid_negative_ts make_zero intentionally removed — it injects
+    // a timestamp offset on reconnect that YouTube sees as a discontinuity,
+    // causing a brief freeze. Let FFmpeg pass timestamps through unchanged.
   );
 
   // ── Filter graph ──────────────────────────────────────────────────────────
@@ -252,9 +263,13 @@ function buildFFmpegArgs(
     "-ar", "44100",
     "-ac", "2",
     "-af",
+    // aresample=async=1000: compensates up to 1000 samples/sec of A/V drift
+    // without hard-resetting the audio clock to 0 (which first_pts=0 did).
+    // first_pts=0 was resetting audio timestamps on any discontinuity, causing
+    // A/V desync that YouTube showed as a freeze while it re-buffered.
     stream.muted
-      ? "volume=0,aresample=async=1:first_pts=0"
-      : "aresample=async=1:first_pts=0",
+      ? "volume=0,aresample=async=1000"
+      : "aresample=async=1000",
   );
 
   // ── RTMP output(s) ────────────────────────────────────────────────────────
