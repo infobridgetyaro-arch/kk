@@ -272,26 +272,27 @@ function buildFFmpegArgs(
       : "aresample=async=1000",
   );
 
-  // ── RTMP output(s) ────────────────────────────────────────────────────────
-  // -rtmp_live live  — tells YouTube ingest this is a live (not VOD) stream.
-  // -rw_timeout 5000000  — 5 s write timeout (µs). This is THE critical fix:
-  //   when YouTube's ingest buffers fill during a Control Room scene change,
-  //   FFmpeg fails after 5 s instead of hanging 30-60 s waiting for a drain.
-  if (outputs.length === 1) {
-    args.push(
-      "-rtmp_live", "live",
-      "-rw_timeout", "5000000",
-      "-f", "flv",
-      "-flvflags", "no_duration_filesize",
-      outputs[0],
-    );
-  } else {
-    // tee muxer: rw_timeout and rtmp_live are passed as per-output options
-    const teeOutputs = outputs
-      .map((o) => `[f=flv:flvflags=no_duration_filesize:rtmp_live=live:rw_timeout=5000000:onfail=ignore]${o}`)
-      .join("|");
-    args.push("-f", "tee", teeOutputs);
-  }
+  // ── RTMP output(s) — always tee for resilience ───────────────────────────
+  // We always use the tee muxer, even for a single output.
+  //
+  // WHY TEE ALWAYS:
+  //   With a plain `-f flv rtmp://...` output, any RTMP write error (YouTube
+  //   Control Room change, brief ingest drop, etc.) immediately kills FFmpeg.
+  //   The tee muxer with onfail=ignore lets FFmpeg survive an output failure:
+  //   it drops the dead output, keeps encoding, and we detect the failure in
+  //   stderr to trigger a fast restart (1 s) with the cached source URL.
+  //
+  // rtmp_live=1:        tell YouTube ingest this is a live stream (not VOD)
+  // rw_timeout=5000000: 5 s write timeout — catches blocked TCP writes
+  // onfail=ignore:      output failure drops that destination, not all of FFmpeg
+  //
+  // Always tee — even for a single output destination.
+  // onfail=ignore keeps FFmpeg alive when one RTMP endpoint drops; we detect
+  // the failure in stderr and trigger a fast restart (see stderr parser below).
+  const teeOutputs = outputs
+    .map((o) => `[f=flv:flvflags=no_duration_filesize:rtmp_live=1:rw_timeout=5000000:onfail=ignore]${o}`)
+    .join("|");
+  args.push("-f", "tee", teeOutputs);
 
   return args;
 }
@@ -334,7 +335,10 @@ async function resolveInputUrl(
 // Detects when FFmpeg is running but has stopped encoding frames mid-stream.
 // This catches the case where YouTube Control Room hangs FFmpeg silently —
 // a stall with no exit event and no new frames for STALL_TIMEOUT_MS.
-const STALL_TIMEOUT_MS = 15_000; // 15 s of no new frames → force restart
+// 5 s: when an RTMP write blocks the muxer thread, FFmpeg stops emitting
+// progress lines. 5 s catches that faster than the old 15 s did, reducing
+// the visible freeze on YouTube from ~20 s down to ~7 s.
+const STALL_TIMEOUT_MS = 5_000;
 
 function makeStallWatchdog(
   streamId: string,
@@ -510,9 +514,30 @@ export async function startStream(streamId: string, reuseUrl = false) {
           return;
         }
 
-        // RTMP write timeout hit — log it clearly so the user understands what happened
-        if (trimmed.includes("Connection timed out") || trimmed.includes("Operation timed out")) {
-          sendLog(streamId, `[ffmpeg] RTMP write timeout — YouTube ingest was slow (Control Room change?). Reconnecting...`);
+        // ── Tee output failure ───────────────────────────────────────────────
+        // When a tee output fails with onfail=ignore, FFmpeg logs one of these
+        // and keeps running — but YouTube is now getting nothing. Detect it and
+        // trigger a hard restart (1 s) so we reconnect with the cached URL.
+        // "Ignoring failure" = tee dropped an output (onfail=ignore kicked in)
+        // "Too many failure" = tee gave up after repeated errors on an output
+        // "RTMP_SendPacket" = librtmp write error (YouTube ingest rejected data)
+        // "Connection timed out" / "Operation timed out" = blocked write hit rw_timeout
+        if (
+          trimmed.includes("Ignoring failure for output") ||
+          trimmed.includes("Too many failure for output") ||
+          trimmed.includes("RTMP_SendPacket") ||
+          trimmed.includes("Connection timed out") ||
+          trimmed.includes("Operation timed out") ||
+          trimmed.includes("Error writing trailer") ||
+          trimmed.includes("Broken pipe")
+        ) {
+          sendLog(streamId, `[ffmpeg] RTMP output failed — reconnecting in 1 s (Control Room change?)`);
+          const proc = activeStreams.get(streamId);
+          if (proc?.ffmpegProcess === ffmpegProc) {
+            // Do NOT delete the URL cache — the source is still live, only the
+            // RTMP destination dropped. Reuse cached URL for an instant restart.
+            hardKillAndRestart(streamId, 1000);
+          }
           return;
         }
 
@@ -632,8 +657,8 @@ function handleProcessExit(streamId: string, code: number | null) {
   } catch {}
 
   if (proc.autoRestart && storage.getStream(streamId)) {
-    // urlExpired → 1s (force fresh URL); RTMP timeout exits → 2s; other → 3s
-    const delay = proc.urlExpired ? 1000 : 3000;
+    // urlExpired: force fresh URL in 0.5 s; RTMP/other exit: 1 s (URL cached)
+    const delay = proc.urlExpired ? 500 : 1000;
     sendLog(streamId, `Auto-restart enabled. Retrying in ${delay / 1000}s...`);
     sendStatus(streamId, "reconnecting");
     setTimeout(() => {
