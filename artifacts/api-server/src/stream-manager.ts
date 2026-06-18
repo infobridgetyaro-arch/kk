@@ -76,9 +76,17 @@ export const browserCameraStreams = new Set<string>();
 
 // Browser camera stdin pipes (streamId → FFmpeg stdin writable stream)
 const browserCameraPipes = new Map<string, NodeJS.WritableStream>();
+// Pre-start buffer: accumulates WebM chunks (including init segment) before FFmpeg spawns
+const browserCameraBuffers = new Map<string, Buffer[]>();
 export function writeToBrowserCamera(streamId: string, data: Buffer): boolean {
   const pipe = browserCameraPipes.get(streamId);
-  if (!pipe) return false;
+  if (!pipe) {
+    // FFmpeg not started yet — buffer so the init segment isn't lost
+    const arr = browserCameraBuffers.get(streamId) ?? [];
+    arr.push(data);
+    browserCameraBuffers.set(streamId, arr);
+    return false;
+  }
   try { (pipe as any).write(data); return true; } catch { return false; }
 }
 
@@ -545,6 +553,7 @@ function cleanupStreamProc(streamId: string, proc: StreamProcess) {
     activeMicPipes.delete(proc.micPipe);
   }
   browserCameraPipes.delete(streamId);
+  browserCameraBuffers.delete(streamId);
 }
 
 export async function startStream(streamId: string, reuseUrl = false, keepStatus = false) {
@@ -655,6 +664,12 @@ export async function startStream(streamId: string, reuseUrl = false, keepStatus
       if (stdinPipe) {
         stdinPipe.on("error", () => {});
         browserCameraPipes.set(streamId, stdinPipe);
+        // Flush any WebM data (including the init segment) that arrived before FFmpeg started
+        const buffered = browserCameraBuffers.get(streamId);
+        if (buffered?.length) {
+          browserCameraBuffers.delete(streamId);
+          buffered.forEach((d) => { try { stdinPipe.write(d); } catch {} });
+        }
       }
     }
 

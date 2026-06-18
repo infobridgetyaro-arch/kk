@@ -253,37 +253,73 @@ function MinimalBreak({ text, active }: { text: string; active: boolean }) {
   );
 }
 
-export function BreakPanel({ activeStreamCount }: { activeStreamCount: number }) {
-  const [styleIdx, setStyleIdx] = useState(0);
-  const [playing, setPlaying] = useState(false);
-  const [breakText, setBreakText] = useState("Be right back — taking a short break!");
-  const [duration, setDuration] = useState(300);
+interface BsBrk {
+  breakActive: boolean;
+  breakText: string;
+  breakStyle: string;
+  breakVideoUrl: string;
+}
 
-  const currentStyle = STYLE_NAMES[styleIdx];
+interface BreakPanelProps {
+  bs: BsBrk;
+  localUpdate: (patch: Partial<BsBrk>) => void;
+  goLive: (key: string, patch: Partial<BsBrk>) => void;
+  cancelGoLive: (key: string) => void;
+  stopOverlay: (patch: Partial<BsBrk>) => void;
+  countdowns: Record<string, number>;
+}
+
+export function BreakPanel({ bs, localUpdate, goLive, cancelGoLive, stopOverlay, countdowns }: BreakPanelProps) {
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const countdown = countdowns["break"];
+  const isActive = bs.breakActive;
+  const currentStyle = bs.breakStyle || "Countdown";
+
+  const handleUpload = async (file: File) => {
+    setUploading(true);
+    setUploadError(null);
+    try {
+      const fd = new FormData();
+      fd.append("video", file);
+      const res = await fetch("/api/upload/break-video", { method: "POST", credentials: "include", body: fd });
+      if (!res.ok) throw new Error(`Upload failed (${res.status})`);
+      const data = await res.json();
+      localUpdate({ breakVideoUrl: data.url });
+    } catch (e: any) {
+      setUploadError(e.message);
+    } finally {
+      setUploading(false);
+    }
+  };
 
   const renderPreview = () => {
     switch (currentStyle) {
-      case "Countdown": return <CountdownBreak text={breakText} active={playing} duration={duration} />;
-      case "Wave": return <WaveBreak text={breakText} active={playing} />;
-      case "Glass": return <GlassBreak text={breakText} active={playing} />;
-      case "Neon": return <NeonBreak text={breakText} active={playing} />;
-      case "Minimal": return <MinimalBreak text={breakText} active={playing} />;
+      case "Wave":    return <WaveBreak    text={bs.breakText} active={isActive} />;
+      case "Glass":   return <GlassBreak   text={bs.breakText} active={isActive} />;
+      case "Neon":    return <NeonBreak    text={bs.breakText} active={isActive} />;
+      case "Minimal": return <MinimalBreak text={bs.breakText} active={isActive} />;
+      default:        return <CountdownBreak text={bs.breakText} active={isActive} duration={300} />;
     }
   };
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+
+      <div>
+        <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 8, textTransform: "uppercase", letterSpacing: "0.07em" }}>Break Style</div>
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-          {STYLE_NAMES.map((name, i) => (
+          {STYLE_NAMES.map((name) => (
             <button
               key={name}
-              onClick={() => { setStyleIdx(i); setPlaying(false); }}
+              onClick={() => localUpdate({ breakStyle: name })}
               style={{
                 padding: "4px 12px", borderRadius: 20,
-                border: `1px solid ${styleIdx === i ? "#f59e0b" : "rgba(255,255,255,0.12)"}`,
-                background: styleIdx === i ? "rgba(245,158,11,0.15)" : "transparent",
-                color: styleIdx === i ? "#fcd34d" : "rgba(255,255,255,0.5)",
+                border: `1px solid ${currentStyle === name ? "#f59e0b" : "rgba(255,255,255,0.12)"}`,
+                background: currentStyle === name ? "rgba(245,158,11,0.15)" : "transparent",
+                color: currentStyle === name ? "#fcd34d" : "rgba(255,255,255,0.5)",
                 fontSize: 11, fontWeight: 600, cursor: "pointer", transition: "all 0.2s ease",
               }}
             >
@@ -291,61 +327,127 @@ export function BreakPanel({ activeStreamCount }: { activeStreamCount: number })
             </button>
           ))}
         </div>
-        <button
-          onClick={() => setPlaying((v) => !v)}
-          style={{
-            display: "flex", alignItems: "center", gap: 6,
-            padding: "5px 14px", borderRadius: 8,
-            border: `1px solid ${playing ? "#e53e3e" : "#f59e0b"}`,
-            background: playing ? "rgba(229,62,62,0.15)" : "rgba(245,158,11,0.15)",
-            color: playing ? "#fc8181" : "#fcd34d",
-            fontSize: 11, fontWeight: 700, cursor: "pointer", transition: "all 0.2s ease",
-          }}
-        >
-          {playing ? <><Square size={11} /> End Break</> : <><Play size={11} /> Start Break</>}
-        </button>
       </div>
 
-      <div style={{ display: "flex", gap: 8 }}>
+      <div>
+        <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 6, textTransform: "uppercase", letterSpacing: "0.07em" }}>Break Message</div>
         <input
-          value={breakText}
-          onChange={(e) => setBreakText(e.target.value)}
-          placeholder="Break message..."
+          value={bs.breakText}
+          onChange={(e) => localUpdate({ breakText: e.target.value })}
+          placeholder="Be right back — taking a short break!"
           style={{
-            flex: 1, background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.12)",
+            width: "100%", background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.12)",
             borderRadius: 8, padding: "7px 12px", color: "#fff", fontSize: 12, outline: "none",
+            boxSizing: "border-box",
           }}
         />
-        {currentStyle === "Countdown" && (
-          <select
-            value={duration}
-            onChange={(e) => setDuration(Number(e.target.value))}
+      </div>
+
+      <div>
+        <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 6, textTransform: "uppercase", letterSpacing: "0.07em" }}>Break Video (optional — loops during break)</div>
+        <div style={{ display: "flex", gap: 8 }}>
+          <input
+            value={bs.breakVideoUrl}
+            onChange={(e) => localUpdate({ breakVideoUrl: e.target.value })}
+            placeholder="Paste a public HTTP/HTTPS URL, or upload a file…"
             style={{
-              background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.12)",
+              flex: 1, background: "rgba(255,255,255,0.05)", border: "1px solid rgba(255,255,255,0.12)",
               borderRadius: 8, padding: "7px 12px", color: "#fff", fontSize: 12, outline: "none",
-              cursor: "pointer",
+            }}
+          />
+          <button
+            onClick={() => fileRef.current?.click()}
+            disabled={uploading}
+            style={{
+              padding: "7px 13px", borderRadius: 8, fontSize: 11, fontWeight: 700,
+              cursor: uploading ? "wait" : "pointer",
+              border: "1px solid rgba(255,255,255,0.15)", background: "rgba(255,255,255,0.07)",
+              color: "rgba(255,255,255,0.6)", whiteSpace: "nowrap",
             }}
           >
-            <option value={60} style={{ background: "#1a1a2e" }}>1 min</option>
-            <option value={120} style={{ background: "#1a1a2e" }}>2 min</option>
-            <option value={300} style={{ background: "#1a1a2e" }}>5 min</option>
-            <option value={600} style={{ background: "#1a1a2e" }}>10 min</option>
-            <option value={900} style={{ background: "#1a1a2e" }}>15 min</option>
-          </select>
+            {uploading ? "Uploading…" : "Upload"}
+          </button>
+          <input
+            ref={fileRef}
+            type="file"
+            accept="video/*"
+            style={{ display: "none" }}
+            onChange={(e) => { const f = e.target.files?.[0]; if (f) handleUpload(f); e.target.value = ""; }}
+          />
+        </div>
+        {uploadError && <div style={{ fontSize: 11, color: "#fca5a5", marginTop: 4 }}>{uploadError}</div>}
+        {bs.breakVideoUrl && !uploadError && (
+          <div style={{ fontSize: 10, color: "rgba(255,255,255,0.35)", marginTop: 4 }}>✓ Video set — will loop during break</div>
         )}
       </div>
 
       <div>{renderPreview()}</div>
 
-      {playing && (
-        <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 14px", borderRadius: 8, background: "rgba(245,158,11,0.1)", border: "1px solid rgba(245,158,11,0.25)" }}>
-          <div style={{ width: 7, height: 7, borderRadius: "50%", background: "#fcd34d", animation: "pulse 1.2s infinite" }} />
-          <span style={{ color: "#fcd34d", fontSize: 11, fontWeight: 600 }}>
-            Break screen is ACTIVE on {activeStreamCount} stream{activeStreamCount !== 1 ? "s" : ""}
-          </span>
-          <style>{`@keyframes pulse { 0%,100%{opacity:1;} 50%{opacity:0.3;} }`}</style>
-        </div>
-      )}
+      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+        {!isActive && countdown === undefined && (
+          <button
+            onClick={() => goLive("break", {
+              breakActive: true,
+              breakText: bs.breakText,
+              breakStyle: currentStyle,
+              breakVideoUrl: bs.breakVideoUrl,
+            })}
+            style={{
+              display: "flex", alignItems: "center", gap: 7,
+              padding: "8px 18px", borderRadius: 10, fontSize: 12, fontWeight: 700, cursor: "pointer",
+              background: "linear-gradient(135deg,#f59e0b,#d97706)",
+              border: "none", color: "#fff", boxShadow: "0 4px 14px rgba(245,158,11,0.35)",
+            }}
+          >
+            <Play size={13} /> Go Live — Start Break
+          </button>
+        )}
+
+        {countdown !== undefined && (
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <div style={{
+              padding: "8px 18px", borderRadius: 10, fontSize: 12, fontWeight: 700,
+              background: "rgba(245,158,11,0.12)", border: "1px solid rgba(245,158,11,0.35)", color: "#fcd34d",
+            }}>
+              Starting in {countdown}s…
+            </div>
+            <button
+              onClick={() => cancelGoLive("break")}
+              style={{
+                padding: "8px 14px", borderRadius: 10, fontSize: 12, fontWeight: 700, cursor: "pointer",
+                border: "1px solid rgba(255,255,255,0.15)", background: "rgba(255,255,255,0.05)",
+                color: "rgba(255,255,255,0.5)",
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+        )}
+
+        {isActive && (
+          <>
+            <button
+              onClick={() => stopOverlay({ breakActive: false })}
+              style={{
+                display: "flex", alignItems: "center", gap: 7,
+                padding: "8px 18px", borderRadius: 10, fontSize: 12, fontWeight: 700, cursor: "pointer",
+                background: "rgba(229,62,62,0.15)", border: "1px solid rgba(229,62,62,0.35)", color: "#fc8181",
+              }}
+            >
+              <Square size={13} /> End Break
+            </button>
+            <div style={{ display: "flex", alignItems: "center", gap: 5, padding: "4px 10px", borderRadius: 999, background: "rgba(229,62,62,0.12)", border: "1px solid rgba(229,62,62,0.25)" }}>
+              <div style={{ width: 6, height: 6, borderRadius: "50%", background: "#e53e3e", animation: "cr-pulse 1s infinite" }} />
+              <span style={{ fontSize: 10, fontWeight: 700, color: "#fc8181" }}>BREAK LIVE</span>
+            </div>
+          </>
+        )}
+      </div>
+
+      <div style={{ padding: "8px 12px", borderRadius: 8, background: "rgba(245,158,11,0.05)", border: "1px solid rgba(245,158,11,0.12)", fontSize: 11, color: "rgba(255,255,255,0.38)", lineHeight: 1.6 }}>
+        Style, text, and video are staged — applied with a 3-second countdown when you tap <strong style={{ color: "#fcd34d" }}>Go Live</strong>. The break video replaces the live source and loops until you end the break.
+      </div>
+      <style>{`@keyframes cr-pulse { 0%,100%{opacity:1;} 50%{opacity:0.3;} }`}</style>
     </div>
   );
 }

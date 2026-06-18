@@ -655,7 +655,9 @@ export async function registerBintunetRoutes(
         if (msg.type === "cam_start") {
           browserCameraStreams.add(camStreamId);
           const stream = storage.getStream(camStreamId);
-          if (stream && stream.status !== "streaming" && stream.status !== "reconnecting") {
+          if (stream) {
+            // Always (re)start so the stream uses the browser camera as its source.
+            // startStream() calls stopStream() first, handling any already-running state.
             startStream(camStreamId).catch((e: any) => {
               ws.send(JSON.stringify({ type: "cam_error", message: e.message }));
             });
