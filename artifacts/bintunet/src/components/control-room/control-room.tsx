@@ -3,7 +3,7 @@ import React from "react";
 import {
   Newspaper, Megaphone, Coffee, MessageSquare, BarChart2, Users,
   ChevronDown, ChevronUp, Radio, ExternalLink, Play, Square, Image,
-  Monitor, Smartphone, X, Bell,
+  Monitor, Smartphone, X, Bell, Mic, MicOff, Volume2,
 } from "lucide-react";
 import { StatsPanel } from "./stats-panel";
 
@@ -95,6 +95,7 @@ interface BroadcastState {
   adScale: number;
   guestScale: number;
   subChartScale: number;
+  globalStreamVolume: number;
 }
 
 interface ControlRoomProps {
@@ -103,7 +104,7 @@ interface ControlRoomProps {
   streamChat: Record<string, ChatMessage[]>;
 }
 
-type Tab = "news" | "ads" | "break" | "chat" | "stats" | "subs" | "bg" | "alerts";
+type Tab = "news" | "ads" | "break" | "chat" | "stats" | "subs" | "bg" | "alerts" | "mic";
 type EditMode = "desktop" | "mobile";
 
 const TABS: { id: Tab; label: string; icon: React.ReactNode; accent: string }[] = [
@@ -115,6 +116,7 @@ const TABS: { id: Tab; label: string; icon: React.ReactNode; accent: string }[] 
   { id: "ads",    label: "Ads",       icon: <Megaphone size={13} />,     accent: "#f093fb" },
   { id: "break",  label: "Break",     icon: <Coffee size={13} />,        accent: "#f59e0b" },
   { id: "bg",     label: "BG",        icon: <Image size={13} />,         accent: "#fb7185" },
+  { id: "mic",    label: "Mic",       icon: <Mic size={13} />,           accent: "#10b981" },
 ];
 
 const NEWS_STYLES       = ["Ticker", "Breaking", "Lower Third", "Spotlight", "Crawl", "Pop-up", "Scroll Banner"] as const;
@@ -546,6 +548,7 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
     adScale: 100,
     guestScale: 100,
     subChartScale: 100,
+    globalStreamVolume: 100,
   });
 
   // Per-element countdown: key → seconds remaining
@@ -644,6 +647,67 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
   const update = useCallback((patch: Partial<BroadcastState>) => {
     setBs((prev) => ({ ...prev, ...patch }));
     pushBroadcast(patch);
+  }, []);
+
+  // ── Mic WebSocket + Web Audio pipeline ──────────────────────────────────
+  const [micActive, setMicActive] = useState(false);
+  const [micVolumeDisplay, setMicVolumeDisplay] = useState(100);
+  const [micError, setMicError] = useState<string | null>(null);
+  const micWsRef = useRef<WebSocket | null>(null);
+  const micStreamRef = useRef<MediaStream | null>(null);
+  const micGainRef = useRef<GainNode | null>(null);
+  const micVolumeValRef = useRef(100);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const processorRef = useRef<ScriptProcessorNode | null>(null);
+
+  const startMic = useCallback(async () => {
+    setMicError(null);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      micStreamRef.current = stream;
+      const ctx = new AudioContext({ sampleRate: 44100 });
+      audioCtxRef.current = ctx;
+      const src = ctx.createMediaStreamSource(stream);
+      const gain = ctx.createGain();
+      gain.gain.value = micVolumeValRef.current / 100;
+      micGainRef.current = gain;
+      const processor = ctx.createScriptProcessor(2048, 1, 1);
+      processorRef.current = processor;
+      const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+      const ws = new WebSocket(`${proto}//${window.location.host}/ws-mic`);
+      micWsRef.current = ws;
+      ws.onopen = () => setMicActive(true);
+      ws.onclose = () => setMicActive(false);
+      ws.onerror = () => setMicActive(false);
+      processor.onaudioprocess = (e) => {
+        if (!ws || ws.readyState !== WebSocket.OPEN) return;
+        const input = e.inputBuffer.getChannelData(0);
+        const pcm = new Int16Array(input.length);
+        for (let i = 0; i < input.length; i++) {
+          const s = Math.max(-1, Math.min(1, input[i]));
+          pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+        }
+        ws.send(pcm.buffer);
+      };
+      src.connect(gain);
+      gain.connect(processor);
+      processor.connect(ctx.destination);
+    } catch (e: any) {
+      setMicError(`Mic access denied: ${e.message}`);
+    }
+  }, []);
+
+  const stopMic = useCallback(() => {
+    processorRef.current?.disconnect();
+    processorRef.current = null;
+    micGainRef.current = null;
+    audioCtxRef.current?.close();
+    audioCtxRef.current = null;
+    micStreamRef.current?.getTracks().forEach((t) => t.stop());
+    micStreamRef.current = null;
+    micWsRef.current?.close();
+    micWsRef.current = null;
+    setMicActive(false);
   }, []);
 
   const [superChatForm, setSuperChatForm] = useState({ user: "", amount: "", text: "" });
@@ -1375,6 +1439,94 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
 
               <div style={{ padding: "9px 14px", borderRadius: 8, background: "rgba(251,113,133,0.06)", border: "1px solid rgba(251,113,133,0.15)", fontSize: 11, color: "rgba(255,255,255,0.4)", lineHeight: 1.6 }}>
                 The gradient fills the background pipe behind the video. It is visible in letterbox bars (e.g. when a portrait source is streamed to a landscape output). Break screens always cover the entire frame and take precedence.
+              </div>
+            </div>
+          )}
+
+          {/* ── Mic tab ─────────────────────────────────────────────────── */}
+          {activeTab === "mic" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 14, padding: "14px 16px" }}>
+
+              {/* Stream volume */}
+              <div>
+                <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 8, textTransform: "uppercase", letterSpacing: "0.07em", display: "flex", alignItems: "center", gap: 6 }}>
+                  <Volume2 size={11} /> Stream Volume (Source Audio)
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <input
+                    type="range"
+                    min={0} max={100} step={1}
+                    value={bs.globalStreamVolume}
+                    onChange={(e) => setBs((prev) => ({ ...prev, globalStreamVolume: Number(e.target.value) }))}
+                    onPointerUp={(e) => update({ globalStreamVolume: Number((e.target as HTMLInputElement).value) })}
+                    style={{ flex: 1, accentColor: "#a78bfa", cursor: "pointer" }}
+                  />
+                  <span style={{ fontSize: 12, color: "rgba(255,255,255,0.6)", width: 38, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                    {bs.globalStreamVolume}%
+                  </span>
+                </div>
+                <div style={{ fontSize: 10, color: "rgba(255,255,255,0.28)", marginTop: 4, lineHeight: 1.5 }}>
+                  Adjusts source audio volume for all active streams. Change triggers a ~200 ms restart (hidden by platform buffers).
+                </div>
+              </div>
+
+              <SectionDivider label="Microphone (Control Room)" />
+
+              {/* Mic volume */}
+              <div>
+                <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 8, textTransform: "uppercase", letterSpacing: "0.07em", display: "flex", alignItems: "center", gap: 6 }}>
+                  <Mic size={11} /> Mic Volume (local gain)
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <input
+                    type="range"
+                    min={0} max={200} step={1}
+                    value={micVolumeDisplay}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      micVolumeValRef.current = v;
+                      if (micGainRef.current) micGainRef.current.gain.value = v / 100;
+                      setMicVolumeDisplay(v);
+                    }}
+                    style={{ flex: 1, accentColor: "#10b981", cursor: "pointer" }}
+                  />
+                  <span style={{ fontSize: 12, color: "rgba(255,255,255,0.6)", width: 38, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                    {micVolumeDisplay}%
+                  </span>
+                </div>
+              </div>
+
+              {/* Mic toggle */}
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <button
+                  onClick={micActive ? stopMic : startMic}
+                  style={{
+                    display: "flex", alignItems: "center", gap: 8,
+                    padding: "8px 18px", borderRadius: 10, fontSize: 12, fontWeight: 700, cursor: "pointer",
+                    border: `1px solid ${micActive ? "#10b981" : "rgba(255,255,255,0.15)"}`,
+                    background: micActive ? "rgba(16,185,129,0.15)" : "rgba(255,255,255,0.05)",
+                    color: micActive ? "#6ee7b7" : "rgba(255,255,255,0.55)",
+                    transition: "all 0.2s ease",
+                  }}
+                >
+                  {micActive ? <><Mic size={13} /> Mic Active</> : <><MicOff size={13} /> Enable Mic</>}
+                </button>
+                {micActive && (
+                  <div style={{ display: "flex", alignItems: "center", gap: 5, padding: "4px 10px", borderRadius: 999, background: "rgba(16,185,129,0.12)", border: "1px solid rgba(16,185,129,0.25)" }}>
+                    <div style={{ width: 6, height: 6, borderRadius: "50%", background: "#10b981", animation: "cr-pulse 1s infinite" }} />
+                    <span style={{ fontSize: 10, fontWeight: 700, color: "#10b981" }}>LIVE</span>
+                  </div>
+                )}
+              </div>
+
+              {micError && (
+                <div style={{ padding: "8px 12px", borderRadius: 8, background: "rgba(239,68,68,0.07)", border: "1px solid rgba(239,68,68,0.2)", fontSize: 11, color: "#fca5a5" }}>
+                  {micError}
+                </div>
+              )}
+
+              <div style={{ padding: "8px 12px", borderRadius: 8, background: "rgba(16,185,129,0.05)", border: "1px solid rgba(16,185,129,0.1)", fontSize: 11, color: "rgba(255,255,255,0.35)", lineHeight: 1.6 }}>
+                Your browser mic streams directly into all active broadcasts via WebSocket → PCM16 → FFmpeg. No stream restart needed to toggle on/off.
               </div>
             </div>
           )}

@@ -6,11 +6,98 @@ import { getYouTubeStreamUrl } from "./youtube-source";
 import type { WebSocket } from "ws";
 import type { StreamConfig } from "./schema";
 import { OverlayRenderer, defaultOverlayState, type OverlayState } from "./overlay-renderer";
+import path from "path";
+import fs from "fs";
+
+// ── MicAudioPipe ──────────────────────────────────────────────────────────────
+// Maintains a continuous PCM16 mono 44100 Hz audio stream to FFmpeg pipe:5.
+// Silence is written when no browser mic data is available; real PCM16 audio
+// when the control-room operator has the mic enabled.
+class MicAudioPipe {
+  private buf: Buffer;
+  private writePos = 0;
+  private readPos = 0;
+  private intervalId: NodeJS.Timeout | null = null;
+
+  static readonly INTERVAL_MS = 50;
+  // 50 ms of mono PCM16 at 44100 Hz = 44100 * 0.05 * 2 = 4410 bytes
+  static readonly CHUNK_BYTES = Math.floor(44100 * 0.05) * 2;
+  // 4-second ring buffer capacity
+  static readonly CAPACITY = 44100 * 2 * 4;
+
+  constructor() {
+    this.buf = Buffer.alloc(MicAudioPipe.CAPACITY);
+  }
+
+  feed(pcm: Buffer) {
+    const cap = MicAudioPipe.CAPACITY;
+    // Drop oldest bytes when overflow would occur
+    if (this.writePos - this.readPos + pcm.byteLength > cap) {
+      this.readPos = this.writePos - cap + pcm.byteLength;
+    }
+    for (let i = 0; i < pcm.byteLength; i++) {
+      this.buf[(this.writePos + i) % cap] = pcm[i];
+    }
+    this.writePos += pcm.byteLength;
+  }
+
+  startWritingTo(dest: NodeJS.WritableStream) {
+    const chunkBytes = MicAudioPipe.CHUNK_BYTES;
+    const cap = MicAudioPipe.CAPACITY;
+    this.intervalId = setInterval(() => {
+      if (!(dest as any).writable) return;
+      const available = this.writePos - this.readPos;
+      const out = Buffer.allocUnsafe(chunkBytes);
+      if (available >= chunkBytes) {
+        for (let i = 0; i < chunkBytes; i++) {
+          out[i] = this.buf[(this.readPos + i) % cap];
+        }
+        this.readPos += chunkBytes;
+      } else {
+        out.fill(0); // silence when buffer is empty
+      }
+      try { (dest as any).write(out); } catch {}
+    }, MicAudioPipe.INTERVAL_MS);
+  }
+
+  stop() {
+    if (this.intervalId) { clearInterval(this.intervalId); this.intervalId = null; }
+  }
+}
+
+// Global mic audio distribution — one MicAudioPipe per active FFmpeg process
+const activeMicPipes = new Set<MicAudioPipe>();
+export function feedMicAudio(pcm: Buffer): void {
+  activeMicPipes.forEach((p) => p.feed(pcm));
+}
+
+// Browser camera streams — tracks which streams use __browser__ as camera input
+export const browserCameraStreams = new Set<string>();
+
+// Browser camera stdin pipes (streamId → FFmpeg stdin writable stream)
+const browserCameraPipes = new Map<string, NodeJS.WritableStream>();
+export function writeToBrowserCamera(streamId: string, data: Buffer): boolean {
+  const pipe = browserCameraPipes.get(streamId);
+  if (!pipe) return false;
+  try { (pipe as any).write(data); return true; } catch { return false; }
+}
+
+// Global stream source volume (0–100). Changing it fast-restarts all active streams.
+let globalStreamVolume = 100;
+export function updateStreamVolume(vol: number): void {
+  globalStreamVolume = Math.max(0, Math.min(100, Math.round(vol)));
+  const ids = [...activeStreams.keys()];
+  ids.forEach((streamId) => hardKillAndRestart(streamId, 200));
+}
+
+// Break video file paths (persisted across restarts for the duration of a break)
+const breakVideoFiles = new Map<string, string>(); // streamId → absolute file path
 
 interface StreamProcess {
   ffmpegProcess?: ChildProcess;
   bgRenderer?: OverlayRenderer;
   uiRenderer?: OverlayRenderer;
+  micPipe?: MicAudioPipe;
   muted: boolean;
   autoRestart: boolean;
   watchdog?: NodeJS.Timeout;
@@ -87,7 +174,39 @@ function sendStatus(streamId: string, status: string) {
 }
 
 export function updateStreamOverlays(patch: Partial<OverlayState>) {
+  const prevBreakActive = currentOverlayState.breakActive;
+  const prevBreakVideoUrl = currentOverlayState.breakVideoUrl ?? "";
+
   currentOverlayState = { ...currentOverlayState, ...patch };
+
+  const nowBreakActive = currentOverlayState.breakActive;
+  const nowBreakVideoUrl = currentOverlayState.breakVideoUrl ?? "";
+
+  // ── Break video transitions ──────────────────────────────────────────────
+  if (nowBreakActive && nowBreakVideoUrl && (!prevBreakActive || !prevBreakVideoUrl)) {
+    // Break just activated (or video URL was added while break was already active)
+    const filename = path.basename(nowBreakVideoUrl.replace(/^\/api\/uploads\//, ""));
+    const filePath = path.join(process.cwd(), "uploads", filename);
+    if (fs.existsSync(filePath)) {
+      const streamIds = [...activeStreams.keys()];
+      streamIds.forEach((streamId) => {
+        breakVideoFiles.set(streamId, filePath);
+        hardKillAndRestart(streamId, 300);
+      });
+      logger.info({ filePath }, "Break video activated — restarting active streams");
+    } else {
+      logger.warn({ filePath }, "Break video file not found on disk");
+    }
+  } else if (!nowBreakActive && prevBreakActive && prevBreakVideoUrl) {
+    // Break ended — clear break video and restart with the original live source
+    const streamIds = [...activeStreams.keys()];
+    streamIds.forEach((streamId) => {
+      breakVideoFiles.delete(streamId);
+      hardKillAndRestart(streamId, 300, true /* forceNewUrl */);
+    });
+    logger.info("Break ended — restarting streams with live source");
+  }
+
   activeStreams.forEach((proc) => {
     proc.bgRenderer?.updateState(currentOverlayState);
     proc.uiRenderer?.updateState(currentOverlayState);
@@ -99,6 +218,8 @@ function buildFFmpegArgs(
   inputUrl: string,
   outputs: string[],
   sourceType: string,
+  streamVolume = 100,
+  breakVideoFile?: string,
 ): string[] {
   const fps = parseInt(stream.fps);
   const isVertical = stream.ratio === "mobile";
@@ -119,9 +240,13 @@ function buildFFmpegArgs(
     bitrate = "800k"; maxrate = "1000k"; bufsize = "800k";
   }
 
-  // Local camera devices (v4l2 / avfoundation / dshow) capture video only;
-  // network cameras (RTSP/HTTP) and HLS sources always carry an audio track.
+  // When a break video file is provided it replaces the live source as input 0.
+  // Browser camera (__browser__) reads from stdin (pipe:0).
+  // Local camera devices (v4l2/avfoundation) have no audio track; network URLs do.
+  const isBrowserCamera = !breakVideoFile && sourceType === "camera" && inputUrl === "__browser__";
   const isLocalCamera =
+    !breakVideoFile &&
+    !isBrowserCamera &&
     sourceType === "camera" &&
     !inputUrl.startsWith("rtsp://") &&
     !inputUrl.startsWith("rtsps://") &&
@@ -130,13 +255,27 @@ function buildFFmpegArgs(
 
   const args: string[] = ["-loglevel", "info"];
 
-  // ── Input 0: live source ─────────────────────────────────────────────────
-  // -thread_queue_size 4096: buffer up to 4096 decoded packets between the
-  // demuxer thread and the decoder thread. At 30 fps that is ~136 s of video.
-  // This absorbs HLS CDN slowdowns (typically < 5 s) without stalling the
-  // encoder and without touching the lavfi fallback inputs below.
-  // -fflags +discardcorrupt: drop corrupt frames instead of dying on them.
-  if (sourceType === "camera") {
+  // ── Input 0: live source (or break video override, or browser camera) ─────
+  if (breakVideoFile) {
+    // ── Break video: loop the uploaded file as the primary input ─────────────
+    args.push(
+      "-stream_loop", "-1",
+      "-re",
+      "-thread_queue_size", "4096",
+      "-i", breakVideoFile,
+    );
+  } else if (isBrowserCamera) {
+    // ── Browser camera: read WebM stream from stdin (pipe:0) ─────────────────
+    // MediaRecorder on the browser captures video+audio as WebM and sends
+    // binary chunks via WebSocket which the backend writes to FFmpeg stdin.
+    args.push(
+      "-analyzeduration", "0",
+      "-probesize", "32",
+      "-f", "webm",
+      "-thread_queue_size", "4096",
+      "-i", "pipe:0",
+    );
+  } else if (sourceType === "camera") {
     const isNetworkUrl = !isLocalCamera;
     if (isNetworkUrl) {
       args.push(
@@ -188,11 +327,6 @@ function buildFFmpegArgs(
   }
 
   // ── Input 1: lavfi black video — the "never-dies" fallback ───────────────
-  // Runs forever at the exact output resolution and frame rate.
-  // When the live source (input 0) drops or goes offline, the overlay filter
-  // (eof_action=pass) switches to this black frame instead of killing FFmpeg.
-  // The RTMP stream on YouTube/Facebook keeps flowing — viewers see black
-  // instead of a buffering spinner or "stream ended" message.
   args.push(
     "-f", "lavfi",
     "-thread_queue_size", "64",
@@ -200,9 +334,6 @@ function buildFFmpegArgs(
   );
 
   // ── Input 2: lavfi silence — audio fallback ───────────────────────────────
-  // Runs forever at 44100 Hz stereo (matches the AAC encoder spec below).
-  // amix blends this with the live source audio; when source audio drops,
-  // amix fades to this silence over dropout_transition seconds.
   args.push(
     "-f", "lavfi",
     "-thread_queue_size", "64",
@@ -210,7 +341,6 @@ function buildFFmpegArgs(
   );
 
   // ── Input 3: background gradient raw-RGBA pipe (fd 3) ────────────────────
-  // Raw RGBA from OverlayRenderer.startWritingTo(bgPipe). ~0.3 ms per frame.
   args.push(
     "-f", "rawvideo",
     "-pix_fmt", "rgba",
@@ -230,25 +360,17 @@ function buildFFmpegArgs(
     "-i", "pipe:4",
   );
 
-  // ── Input 5: microphone (optional) ────────────────────────────────────────
-  const hasMic = !!(stream.micEnabled && stream.micDevice);
-  if (hasMic) {
-    const isWin = process.platform === "win32";
-    const isMac = process.platform === "darwin";
-    if (isWin) {
-      args.push("-f", "dshow", "-thread_queue_size", "256", "-i", `audio=${stream.micDevice}`);
-    } else if (isMac) {
-      args.push("-f", "avfoundation", "-thread_queue_size", "256", "-i", `:${stream.micDevice}`);
-    } else {
-      // Linux — ALSA device (hw:0,0 / plughw:0) or PulseAudio source name / "default"
-      const isAlsa = stream.micDevice.startsWith("hw:") || stream.micDevice.startsWith("plughw:");
-      if (isAlsa) {
-        args.push("-f", "alsa", "-thread_queue_size", "256", "-i", stream.micDevice);
-      } else {
-        args.push("-f", "pulse", "-thread_queue_size", "256", "-i", stream.micDevice);
-      }
-    }
-  }
+  // ── Input 5: browser mic audio — PCM16 mono 44100 Hz via pipe:5 ──────────
+  // MicAudioPipe continuously writes silence (or real PCM16 when the control-room
+  // operator has the mic enabled). This input is always present so the filter
+  // graph stays consistent and no FFmpeg restart is needed to toggle mic on/off.
+  args.push(
+    "-f", "s16le",
+    "-ar", "44100",
+    "-ac", "1",
+    "-thread_queue_size", "4096",
+    "-i", "pipe:5",
+  );
 
   args.push(
     "-threads", "2",
@@ -259,58 +381,45 @@ function buildFFmpegArgs(
   //
   // Video chain:
   //   [0:v] live source  → scale + letterbox (yuva420p with transparent bars) → [_src]
-  //   [1:v] lavfi black  → always-on base layer                               → [_base]
-  //   [_base][_src] overlay eof_action=pass → when source drops, shows black  → [_vid]
+  //   [1:v] lavfi black  → always-on base layer
   //   [3:v] bg gradient  → overlay behind video                               → [_composed]
   //   [4:v] UI overlay   → chat/news/stats on top                             → [_final]
   //
-  // Audio chain (branches on source type and mute setting):
-  //   TikTok/YouTube: [2:a] silence + [0:a] source → amix → [_audio]
-  //     normalize=0 keeps source at full volume (silence = 0 amplitude)
-  //     dropout_transition=2 fades source out over 2 s if it drops
-  //   Local camera (no audio track): [2:a] silence only → [_audio]
-  //   Muted: silence at volume=0 → [_audio]
+  // Audio chain:
+  //   Source volume applied via `volume=X` filter (X from globalStreamVolume).
+  //   When muted, source volume = 0 but mic pipe (pipe:5) still contributes.
+  //   mic pipe is always present; silence when inactive, real PCM16 when active.
+  //   isLocalCamera: source has no audio — silence fallback + mic only.
+
+  const srcVol = stream.muted ? "0" : (streamVolume / 100).toFixed(4);
 
   let audioFilter: string;
-  if (stream.muted && hasMic) {
-    // Video muted but mic overlay active — operator voice only
-    audioFilter = `[5:a]aresample=async=1000[_audio]`;
-  } else if (stream.muted) {
-    audioFilter = `[2:a]volume=0,aresample=async=1000[_audio]`;
-  } else if (isLocalCamera && hasMic) {
-    // Local camera (no audio track) + mic — mix mic with silence fallback
-    audioFilter = `[2:a][5:a]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,aresample=async=1000[_audio]`;
-  } else if (isLocalCamera) {
-    // Local camera has no audio track — use silence as placeholder
-    audioFilter = `[2:a]aresample=async=1000[_audio]`;
-  } else if (hasMic) {
-    // Live source + mic — mix source + mic + silence fallback
-    audioFilter = `[2:a][0:a][5:a]amix=inputs=3:duration=first:dropout_transition=2:normalize=0,aresample=async=1000[_audio]`;
+  if (isLocalCamera) {
+    // Local v4l2/avfoundation device has no audio track.
+    // Mix silence fallback (volume-controlled) with mic pipe.
+    audioFilter = [
+      `[2:a]volume=${srcVol}[_srcFin]`,
+      `[_srcFin][5:a]amix=inputs=2:dropout_transition=2:normalize=0[_rawA]`,
+      `[_rawA]aresample=async=1000[_audio]`,
+    ].join(";");
   } else {
-    // Live source has audio: blend with silence fallback.
-    // normalize=0: silence (0 amplitude) contributes nothing; source plays at
-    // full volume. When source EOF: dropout_transition fades to silence.
-    audioFilter = `[2:a][0:a]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,aresample=async=1000[_audio]`;
+    // Live source (TikTok / YouTube / RTSP / browser camera / break video) has audio.
+    // Blend source + silence fallback, apply stream volume, then mix in mic pipe.
+    audioFilter = [
+      `[2:a][0:a]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[_srcRaw]`,
+      `[_srcRaw]volume=${srcVol}[_srcFin]`,
+      `[_srcFin][5:a]amix=inputs=2:dropout_transition=2:normalize=0[_rawA]`,
+      `[_rawA]aresample=async=1000[_audio]`,
+    ].join(";");
   }
 
   const filterGraph = [
-    // Scale + letterbox source with transparent bars (yuva420p carries alpha)
-    // force_original_aspect_ratio=decrease keeps aspect ratio; transparent pad fills bars
     `[0:v]scale=${scaleW}:${scaleH}:force_original_aspect_ratio=decrease,format=yuva420p,pad=${scaleW}:${scaleH}:(ow-iw)/2:(oh-ih)/2:color=black@0.0,setsar=1[_src]`,
-    // Gradient pipe (pipe:3) — RGBA from OverlayRenderer bg mode
-    // When bgGradientActive=false the renderer emits all-transparent frames → _bg is invisible
     `[3:v]format=rgba,scale=${scaleW}:${scaleH}[_bg]`,
-    // Layer 1: lavfi black (eternal base) + gradient on top.
-    // Gradient is transparent when inactive so base stays black.
     `[1:v][_bg]overlay=0:0:format=auto[_base]`,
-    // Layer 2: video (with transparent letterbox bars) on top of gradient+black base.
-    // Transparent bars let the gradient show through the pillar/letter-box areas.
-    // eof_action=pass → shows _base (gradient or black) when source stream ends.
     `[_base][_src]overlay=0:0:eof_action=pass[_composed]`,
-    // UI overlay (from renderer pipe:4)
     `[4:v]scale=${scaleW}:${scaleH}[_ui]`,
     `[_composed][_ui]overlay=0:0:format=auto,format=yuv420p[_final]`,
-    // Audio fallback
     audioFilter,
   ].join(";");
 
@@ -335,7 +444,6 @@ function buildFFmpegArgs(
     "-flags", "+global_header",
   );
 
-  // Audio codec — no -af needed; aresample is in the filter_complex above
   args.push(
     "-c:a", "aac",
     "-b:a", "96k",
@@ -344,22 +452,6 @@ function buildFFmpegArgs(
   );
 
   // ── RTMP output(s) — always tee for resilience ───────────────────────────
-  // We always use the tee muxer, even for a single output.
-  //
-  // WHY TEE ALWAYS:
-  //   With a plain `-f flv rtmp://...` output, any RTMP write error (YouTube
-  //   Control Room change, brief ingest drop, etc.) immediately kills FFmpeg.
-  //   The tee muxer with onfail=ignore lets FFmpeg survive an output failure:
-  //   it drops the dead output, keeps encoding, and we detect the failure in
-  //   stderr to trigger a fast restart (1 s) with the cached source URL.
-  //
-  // rtmp_live=1:        tell YouTube ingest this is a live stream (not VOD)
-  // rw_timeout=5000000: 5 s write timeout — catches blocked TCP writes
-  // onfail=ignore:      output failure drops that destination, not all of FFmpeg
-  //
-  // Always tee — even for a single output destination.
-  // onfail=ignore keeps FFmpeg alive when one RTMP endpoint drops; we detect
-  // the failure in stderr and trigger a fast restart (see stderr parser below).
   const teeOutputs = outputs
     .map((o) => `[f=flv:flvflags=no_duration_filesize:rtmp_live=1:rw_timeout=5000000:onfail=ignore]${o}`)
     .join("|");
@@ -375,6 +467,10 @@ async function resolveInputUrl(
   const sourceType = stream.sourceType || "tiktok";
 
   if (sourceType === "camera") {
+    // Browser camera mode — WebSocket sends video data directly to FFmpeg stdin
+    if (browserCameraStreams.has(stream.id)) {
+      return { url: "__browser__", sourceType: "camera" };
+    }
     const device = stream.cameraDevice || "/dev/video0";
     return { url: device, sourceType: "camera" };
   }
@@ -403,13 +499,6 @@ async function resolveInputUrl(
 }
 
 // ── Frame-stall watchdog ──────────────────────────────────────────────────────
-// Detects when FFmpeg is running but has stopped encoding frames mid-stream.
-// This catches the case where YouTube Control Room hangs FFmpeg silently —
-// a stall with no exit event and no new frames for STALL_TIMEOUT_MS.
-// With thread_queue_size=4096 on the source input and lavfi fallback inputs,
-// genuine encoder stalls are rare. 30 s gives CDN slowdowns time to recover
-// without false-positive restarts. RTMP output failures are detected earlier
-// via the stderr parser ("Ignoring failure for output") independently.
 const STALL_TIMEOUT_MS = 30_000;
 
 function makeStallWatchdog(
@@ -430,6 +519,18 @@ function makeStallWatchdog(
   }, STALL_TIMEOUT_MS);
 }
 
+function cleanupStreamProc(streamId: string, proc: StreamProcess) {
+  if (proc.watchdog) clearTimeout(proc.watchdog);
+  if (proc.stallWatchdog) clearInterval(proc.stallWatchdog);
+  proc.bgRenderer?.stop();
+  proc.uiRenderer?.stop();
+  if (proc.micPipe) {
+    proc.micPipe.stop();
+    activeMicPipes.delete(proc.micPipe);
+  }
+  browserCameraPipes.delete(streamId);
+}
+
 export async function startStream(streamId: string, reuseUrl = false, keepStatus = false) {
   const stream = storage.getStream(streamId);
   if (!stream) throw new Error("Stream not found");
@@ -440,45 +541,43 @@ export async function startStream(streamId: string, reuseUrl = false, keepStatus
     throw new Error("TikTok username is required");
   if (sourceType === "youtube" && !stream.youtubeSourceUrl)
     throw new Error("YouTube username or URL is required");
-  if (sourceType === "camera" && !stream.cameraDevice)
-    throw new Error("Camera device path is required");
+  if (sourceType === "camera" && !stream.cameraDevice && !browserCameraStreams.has(streamId))
+    throw new Error("Camera device path is required (or use the browser camera link)");
   if (!stream.youtubeStreamKey && !stream.facebookRtmpUrl)
     throw new Error("At least one output (YouTube or Facebook) is required");
 
   stopStream(streamId);
 
-  const sourceLabel =
-    sourceType === "tiktok"
-      ? `TikTok @${stream.tiktokUsername}`
-      : sourceType === "youtube"
-        ? `YouTube: ${stream.youtubeSourceUrl}`
-        : `Camera: ${stream.cameraDevice}`;
-
   sendLog(streamId, `--- Starting stream ---`);
-  sendLog(streamId, `Source: ${sourceLabel}`);
   sendLog(streamId, `Quality: ${stream.quality} | FPS: ${stream.fps} | Layout: ${stream.ratio}`);
   sendLog(streamId, `Audio: ${stream.muted ? "Muted" : "On"} | Auto-restart: ${stream.autoRestart ? "On" : "Off"}`);
   sendLog(streamId, `Overlay: burn-in enabled (canvas → FFmpeg pipe)`);
-  // keepStatus=true: mute/unmute restart — stay "streaming" on dashboard, no flash
   if (!keepStatus) sendStatus(streamId, "reconnecting");
 
   try {
-    if (sourceType === "tiktok") {
+    const bvFile = breakVideoFiles.get(streamId);
+
+    if (bvFile) {
+      sendLog(streamId, `Source: Break video — ${path.basename(bvFile)}`);
+    } else if (sourceType === "tiktok") {
       sendLog(streamId, `Fetching TikTok live stream for @${stream.tiktokUsername}...`);
     } else if (sourceType === "youtube") {
       sendLog(streamId, `Fetching YouTube stream URL for: ${stream.youtubeSourceUrl}...`);
+    } else if (browserCameraStreams.has(streamId)) {
+      sendLog(streamId, `Source: Browser Camera (waiting for WebSocket stream)`);
     } else {
       sendLog(streamId, `Using camera device: ${stream.cameraDevice}`);
     }
 
-    // reuseUrl=true on fast restarts: skip 20-35s resolution when the URL is fresh
     const { url: inputUrl, sourceType: resolvedType } = await resolveInputUrl(stream, !reuseUrl);
 
-    if (sourceType === "tiktok") {
-      const inputType = inputUrl.includes(".m3u8") ? "HLS" : "FLV";
-      sendLog(streamId, `Using ${inputType} stream input`);
-    } else if (sourceType === "youtube") {
-      sendLog(streamId, `YouTube stream URL resolved`);
+    if (!bvFile) {
+      if (sourceType === "tiktok") {
+        const inputType = inputUrl.includes(".m3u8") ? "HLS" : "FLV";
+        sendLog(streamId, `Using ${inputType} stream input`);
+      } else if (sourceType === "youtube") {
+        sendLog(streamId, `YouTube stream URL resolved`);
+      }
     }
 
     const outputs: string[] = [];
@@ -491,11 +590,15 @@ export async function startStream(streamId: string, reuseUrl = false, keepStatus
       sendLog(streamId, `Output: Facebook`);
     }
 
-    const ffmpegArgs = buildFFmpegArgs(stream, inputUrl, outputs, resolvedType);
+    const ffmpegArgs = buildFFmpegArgs(stream, inputUrl, outputs, resolvedType, globalStreamVolume, bvFile);
     sendLog(streamId, `Launching FFmpeg (1s GOP, 5s RTMP timeout, stall watchdog active)...`);
 
+    // stdio[0] = stdin (pipe:0) — used for browser camera WebM stream
+    // stdio[3] = pipe:3 — background gradient RGBA
+    // stdio[4] = pipe:4 — UI overlay RGBA
+    // stdio[5] = pipe:5 — browser mic PCM16 mono 44100 Hz
     const ffmpegProc = spawn("ffmpeg", ffmpegArgs, {
-      stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"],
+      stdio: ["pipe", "pipe", "pipe", "pipe", "pipe", "pipe"],
       env: { ...process.env },
     });
 
@@ -505,22 +608,35 @@ export async function startStream(streamId: string, reuseUrl = false, keepStatus
 
     const bgRenderer = new OverlayRenderer(overlayW, overlayH, currentOverlayState, isVertical, "bg");
     const uiRenderer = new OverlayRenderer(overlayW, overlayH, currentOverlayState, isVertical, "ui");
-    const bgPipe = ffmpegProc.stdio[3] as NodeJS.WritableStream;
-    const uiPipe = ffmpegProc.stdio[4] as NodeJS.WritableStream;
+    const stdioArr = ffmpegProc.stdio as (NodeJS.WritableStream | null | undefined)[];
+    const bgPipe = stdioArr[3] as NodeJS.WritableStream;
+    const uiPipe = stdioArr[4] as NodeJS.WritableStream;
+    const micPipe5 = stdioArr[5] as NodeJS.WritableStream;
 
-    // Suppress write errors (FFmpeg exits abruptly on stop and closes the fd)
     bgPipe.on("error", () => {});
     uiPipe.on("error", () => {});
+    micPipe5.on("error", () => {});
 
-    // Write raw RGBA frames directly to the FFmpeg pipe fds.
-    // This avoids the Readable → pipe() → Writable chain that accumulated
-    // stale once("resume") listeners and caused MaxListenersExceededWarning.
     bgRenderer.startWritingTo(bgPipe, 10);
     uiRenderer.startWritingTo(uiPipe, 10);
 
+    // Mic audio pipe: continuously writes PCM16 silence (or real mic audio) to pipe:5
+    const micPipe = new MicAudioPipe();
+    activeMicPipes.add(micPipe);
+    micPipe.startWritingTo(micPipe5);
+
+    // Browser camera: register stdin as the writable camera pipe
+    if (inputUrl === "__browser__") {
+      const stdinPipe = ffmpegProc.stdin as NodeJS.WritableStream | null;
+      if (stdinPipe) {
+        stdinPipe.on("error", () => {});
+        browserCameraPipes.set(streamId, stdinPipe);
+      }
+    }
+
     let gotFrames = false;
     let lastProgressLog = 0;
-    let lastFrameCount = 0;    // tracked for stall detection
+    let lastFrameCount = 0;
     let stallWatchdog: NodeJS.Timeout | null = null;
 
     ffmpegProc.stderr?.on("data", (errData: Buffer) => {
@@ -529,7 +645,6 @@ export async function startStream(streamId: string, reuseUrl = false, keepStatus
         const trimmed = line.trim();
 
         if (trimmed.startsWith("frame=") || trimmed.startsWith("size=")) {
-          // Parse current frame count for stall watchdog
           const frameMatch = trimmed.match(/frame=\s*(\d+)/);
           if (frameMatch) lastFrameCount = parseInt(frameMatch[1]);
 
@@ -541,12 +656,10 @@ export async function startStream(streamId: string, reuseUrl = false, keepStatus
             const camUrl = cameraLinks.get(streamId);
             if (camUrl) broadcastStream(streamId, "camera_link", { url: camUrl });
 
-            // Start stall watchdog once we have confirmed frames flowing
             stallWatchdog = makeStallWatchdog(
               streamId,
               () => lastFrameCount,
               () => {
-                // Invalidate cache — stalls are often caused by expired HLS segments
                 urlCache.delete(streamId);
                 const proc = activeStreams.get(streamId);
                 if (proc?.ffmpegProcess === ffmpegProc) {
@@ -581,20 +694,11 @@ export async function startStream(streamId: string, reuseUrl = false, keepStatus
         ) {
           const proc = activeStreams.get(streamId);
           if (proc) proc.urlExpired = true;
-          // Evict from cache so next restart fetches a fresh URL
           urlCache.delete(streamId);
           sendLog(streamId, `Stream URL expired or unavailable — fetching fresh URL on restart...`);
           return;
         }
 
-        // ── Tee output failure ───────────────────────────────────────────────
-        // When a tee output fails with onfail=ignore, FFmpeg logs one of these
-        // and keeps running — but YouTube is now getting nothing. Detect it and
-        // trigger a hard restart (1 s) so we reconnect with the cached URL.
-        // "Ignoring failure" = tee dropped an output (onfail=ignore kicked in)
-        // "Too many failure" = tee gave up after repeated errors on an output
-        // "RTMP_SendPacket" = librtmp write error (YouTube ingest rejected data)
-        // "Connection timed out" / "Operation timed out" = blocked write hit rw_timeout
         if (
           trimmed.includes("Ignoring failure for output") ||
           trimmed.includes("Too many failure for output") ||
@@ -607,8 +711,6 @@ export async function startStream(streamId: string, reuseUrl = false, keepStatus
           sendLog(streamId, `[ffmpeg] RTMP output failed — reconnecting in 1 s (Control Room change?)`);
           const proc = activeStreams.get(streamId);
           if (proc?.ffmpegProcess === ffmpegProc) {
-            // Do NOT delete the URL cache — the source is still live, only the
-            // RTMP destination dropped. Reuse cached URL for an instant restart.
             hardKillAndRestart(streamId, 1000);
           }
           return;
@@ -624,13 +726,15 @@ export async function startStream(streamId: string, reuseUrl = false, keepStatus
       });
     });
 
-    ffmpegProc.stdin?.on("error", () => {});
     ffmpegProc.stdout?.on("data", () => {});
 
     ffmpegProc.on("error", (err) => {
       if (stallWatchdog) clearInterval(stallWatchdog);
       bgRenderer.stop();
       uiRenderer.stop();
+      micPipe.stop();
+      activeMicPipes.delete(micPipe);
+      browserCameraPipes.delete(streamId);
       if (err.message.includes("ENOENT")) {
         sendLog(streamId, `ERROR: ffmpeg not found. Install ffmpeg on your system.`);
       } else {
@@ -644,24 +748,29 @@ export async function startStream(streamId: string, reuseUrl = false, keepStatus
       if (stallWatchdog) clearInterval(stallWatchdog);
       bgRenderer.stop();
       uiRenderer.stop();
+      micPipe.stop();
+      activeMicPipes.delete(micPipe);
+      browserCameraPipes.delete(streamId);
       sendLog(streamId, `FFmpeg exited (code: ${code}, signal: ${signal})`);
       const currentProc = activeStreams.get(streamId);
       if (currentProc?.ffmpegProcess !== ffmpegProc) return;
       handleProcessExit(streamId, code);
     });
 
-    // Startup watchdog: no frames within 60s → abort
+    // Startup watchdog: no frames within 90s for browser camera (needs time to connect), 60s otherwise
+    const startupTimeout = inputUrl === "__browser__" ? 90000 : 60000;
     const watchdog = setTimeout(() => {
       if (!gotFrames) {
-        sendLog(streamId, `Timeout: No frames encoded after 60 seconds.`);
+        sendLog(streamId, `Timeout: No frames encoded after ${startupTimeout / 1000} seconds.`);
         stopStream(streamId);
       }
-    }, 60000);
+    }, startupTimeout);
 
     activeStreams.set(streamId, {
       ffmpegProcess: ffmpegProc,
       bgRenderer,
       uiRenderer,
+      micPipe,
       muted: stream.muted,
       autoRestart: stream.autoRestart,
       watchdog,
@@ -689,18 +798,15 @@ export async function startStream(streamId: string, reuseUrl = false, keepStatus
   }
 }
 
-// ── Immediate hard-kill + fast restart (for stall watchdog and quick reconnect) ──
-// Unlike stopStream() which waits 1s+5s for graceful shutdown, this kills
-// immediately and schedules a restart after delayMs.
-function hardKillAndRestart(streamId: string, delayMs: number) {
+// ── Immediate hard-kill + fast restart ───────────────────────────────────────
+// forceNewUrl=true forces fresh URL resolution (use when ending a break video
+// so TikTok/YouTube live URLs are re-fetched rather than re-using expired cache).
+function hardKillAndRestart(streamId: string, delayMs: number, forceNewUrl = false) {
   const proc = activeStreams.get(streamId);
   if (!proc) return;
 
-  proc.autoRestart = false; // prevent double-restart from handleProcessExit
-  if (proc.watchdog) clearTimeout(proc.watchdog);
-  if (proc.stallWatchdog) clearInterval(proc.stallWatchdog);
-  proc.bgRenderer?.stop();
-  proc.uiRenderer?.stop();
+  proc.autoRestart = false;
+  cleanupStreamProc(streamId, proc);
 
   try { proc.ffmpegProcess?.kill("SIGKILL"); } catch {}
   activeStreams.delete(streamId);
@@ -708,7 +814,7 @@ function hardKillAndRestart(streamId: string, delayMs: number) {
 
   setTimeout(() => {
     if (storage.getStream(streamId)) {
-      startStream(streamId, true /* reuseUrl */).catch((e: any) => {
+      startStream(streamId, !forceNewUrl /* reuseUrl */).catch((e: any) => {
         sendLog(streamId, `Fast-restart failed: ${e.message}`);
         sendStatus(streamId, "error");
       });
@@ -720,23 +826,16 @@ function handleProcessExit(streamId: string, code: number | null) {
   const proc = activeStreams.get(streamId);
   if (!proc) return;
 
-  if (proc.watchdog) clearTimeout(proc.watchdog);
-  if (proc.stallWatchdog) clearInterval(proc.stallWatchdog);
-  proc.bgRenderer?.stop();
-  proc.uiRenderer?.stop();
+  cleanupStreamProc(streamId, proc);
   activeStreams.delete(streamId);
-  try {
-    proc.ffmpegProcess?.kill("SIGKILL");
-  } catch {}
+  try { proc.ffmpegProcess?.kill("SIGKILL"); } catch {}
 
   if (proc.autoRestart && storage.getStream(streamId)) {
-    // urlExpired: force fresh URL in 0.5 s; RTMP/other exit: 1 s (URL cached)
     const delay = proc.urlExpired ? 500 : 1000;
     sendLog(streamId, `Auto-restart enabled. Retrying in ${delay / 1000}s...`);
     sendStatus(streamId, "reconnecting");
     setTimeout(() => {
       if (storage.getStream(streamId)) {
-        // If URL expired, force fresh resolution; otherwise try cached
         startStream(streamId, !proc.urlExpired).catch((e: any) => {
           sendLog(streamId, `Auto-restart failed: ${e.message}`);
           sendStatus(streamId, "error");
@@ -758,20 +857,17 @@ export function stopStream(streamId: string) {
   sendLog(streamId, "Stopping stream...");
   proc.autoRestart = false;
   clearCameraLink(streamId);
-  if (proc.watchdog) clearTimeout(proc.watchdog);
-  if (proc.stallWatchdog) clearInterval(proc.stallWatchdog);
-  proc.bgRenderer?.stop();
-  proc.uiRenderer?.stop();
+  cleanupStreamProc(streamId, proc);
 
-  // Send 'q' for graceful quit first, then escalate quickly.
-  // We drop the original 1s+5s ladder to 300ms+2s — no need to wait
-  // for a graceful RTMP teardown when we're restarting anyway.
-  try {
-    if (proc.ffmpegProcess?.stdin?.writable) {
-      proc.ffmpegProcess.stdin.write("q");
-      proc.ffmpegProcess.stdin.end();
-    }
-  } catch {}
+  // Don't send 'q' to FFmpeg stdin when it's used for browser camera video data
+  if (proc.inputUrl !== "__browser__") {
+    try {
+      if (proc.ffmpegProcess?.stdin?.writable) {
+        proc.ffmpegProcess.stdin.write("q");
+        proc.ffmpegProcess.stdin.end();
+      }
+    } catch {}
+  }
 
   setTimeout(() => {
     try { proc.ffmpegProcess?.kill("SIGTERM"); } catch {}
@@ -791,9 +887,8 @@ export function restartStream(streamId: string) {
   sendLog(streamId, "Restarting stream...");
   sendStatus(streamId, "reconnecting");
   stopStream(streamId);
-  // Reduce from 3s to 1s — stopStream now kills within 2s, so 1s delay is safe
   setTimeout(() => {
-    startStream(streamId, true /* reuseUrl — skip 20-35s re-resolution */).catch((e: any) => {
+    startStream(streamId, true /* reuseUrl */).catch((e: any) => {
       sendLog(streamId, `Restart failed: ${e.message}`);
       sendStatus(streamId, "error");
     });
@@ -808,24 +903,12 @@ export function toggleMute(streamId: string, muted: boolean) {
   proc.muted = muted;
   sendLog(streamId, muted ? "Muting audio..." : "Unmuting audio...");
 
-  // Fast mute restart: remove from active map first so the exit handler sees no
-  // entry and returns early (preventing the stream from being cleaned up / deleted).
   proc.autoRestart = false;
-  if (proc.watchdog) clearTimeout(proc.watchdog);
-  if (proc.stallWatchdog) clearInterval(proc.stallWatchdog);
-  proc.bgRenderer?.stop();
-  proc.uiRenderer?.stop();
+  cleanupStreamProc(streamId, proc);
   activeStreams.delete(streamId);
 
-  // Kill immediately — YouTube's 3-5s buffer absorbs the brief gap invisibly
   try { proc.ffmpegProcess?.kill("SIGKILL"); } catch {}
 
-  // Do NOT change status to "reconnecting" — keep showing "streaming"
-  // so the operator doesn't see a jarring reconnect flash on the dashboard.
-  // The stream is actually down for ~200ms which is hidden by platform buffers.
-
-  // Restart with cached URL (no 20-35s re-resolution).
-  // keepStatus=true → status stays "streaming" the whole time; no dashboard flash.
   setTimeout(() => {
     if (!storage.getStream(streamId)) return;
     startStream(streamId, true /* reuseUrl */, true /* keepStatus */).catch((e: any) => {

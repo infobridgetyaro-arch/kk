@@ -103,6 +103,9 @@ export interface OverlayState {
   adScale: number;
   guestScale: number;
   subChartScale: number;
+
+  // ── Break video ──────────────────────────────────────────────────────────
+  breakVideoUrl: string;
 }
 
 export function defaultOverlayState(): OverlayState {
@@ -163,6 +166,7 @@ export function defaultOverlayState(): OverlayState {
     adScale: 100,
     guestScale: 100,
     subChartScale: 100,
+    breakVideoUrl: "",
   };
 }
 

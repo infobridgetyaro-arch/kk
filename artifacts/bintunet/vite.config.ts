@@ -73,6 +73,16 @@ export default defineConfig({
         ws: true,
         changeOrigin: true,
       },
+      "/ws-mic": {
+        target: "ws://localhost:8080",
+        ws: true,
+        changeOrigin: true,
+      },
+      "/ws-cam": {
+        target: "ws://localhost:8080",
+        ws: true,
+        changeOrigin: true,
+      },
       "/uploads": {
         target: "http://localhost:8080",
         changeOrigin: true,

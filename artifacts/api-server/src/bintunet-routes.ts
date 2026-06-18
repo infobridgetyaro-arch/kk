@@ -18,6 +18,10 @@ import {
   updateStreamOverlays,
   setCameraLink,
   clearCameraLink,
+  feedMicAudio,
+  updateStreamVolume,
+  writeToBrowserCamera,
+  browserCameraStreams,
 } from "./stream-manager";
 import { getTikTokStreamUrl } from "./tiktok-extractor";
 import { startLiveCountPolling, stopLiveCountPolling, getLiveChatId, fetchLiveChat } from "./youtube-counter";
@@ -86,6 +90,7 @@ interface BroadcastState {
   adScale: number;
   guestScale: number;
   subChartScale: number;
+  globalStreamVolume: number;
 }
 
 let broadcastState: BroadcastState = {
@@ -144,6 +149,7 @@ let broadcastState: BroadcastState = {
   adScale: 100,
   guestScale: 100,
   subChartScale: 100,
+  globalStreamVolume: 100,
 };
 
 const uploadDir = path.join(process.cwd(), "uploads");
@@ -501,6 +507,12 @@ export async function registerBintunetRoutes(
   app.post("/api/broadcast", requireAuth, (req: Request, res: Response): void => {
     broadcastState = { ...broadcastState, ...req.body };
     broadcastGlobal("broadcast", broadcastState);
+
+    // Propagate stream volume immediately (triggers fast FFmpeg restart on all active streams)
+    if (req.body.globalStreamVolume !== undefined) {
+      updateStreamVolume(broadcastState.globalStreamVolume);
+    }
+
     updateStreamOverlays({
       newsActive:             broadcastState.newsActive,
       newsText:               broadcastState.newsText,
@@ -517,6 +529,7 @@ export async function registerBintunetRoutes(
       breakActive:            broadcastState.breakActive,
       breakText:              broadcastState.breakText,
       breakStyle:             broadcastState.breakStyle,
+      breakVideoUrl:          broadcastState.breakVideoUrl,
       statsActive:            broadcastState.statsActive,
       statsPosition:          broadcastState.statsPosition,
       subsOverlayActive:      broadcastState.subsOverlayActive,
@@ -548,6 +561,13 @@ export async function registerBintunetRoutes(
       mobileChatBurnPosition: broadcastState.mobileChatBurnPosition,
       mobileNewsPosition:     broadcastState.mobileNewsPosition,
       mobileAdPosition:       broadcastState.mobileAdPosition,
+      statsScale:             broadcastState.statsScale,
+      subsScale:              broadcastState.subsScale,
+      chatBurnScale:          broadcastState.chatBurnScale,
+      newsScale:              broadcastState.newsScale,
+      adScale:                broadcastState.adScale,
+      guestScale:             broadcastState.guestScale,
+      subChartScale:          broadcastState.subChartScale,
     });
     res.json(broadcastState);
   });
@@ -584,6 +604,78 @@ export async function registerBintunetRoutes(
     if (ws.readyState === ws.OPEN) {
       ws.send(JSON.stringify({ type: "broadcast", streamId: null, data: broadcastState }));
     }
+  });
+
+  // ── /ws-mic — browser microphone → FFmpeg pipe:5 (PCM16 mono 44100 Hz) ──
+  const micWss = new WebSocketServer({ server: httpServer, path: "/ws-mic" });
+  micWss.on("connection", (ws) => {
+    ws.on("message", (data, isBinary) => {
+      if (isBinary) {
+        feedMicAudio(data as Buffer);
+      }
+    });
+  });
+
+  // ── /ws-cam — browser camera WebM → FFmpeg stdin (pipe:0) ─────────────
+  const camWss = new WebSocketServer({ server: httpServer, path: "/ws-cam" });
+  camWss.on("connection", (ws) => {
+    let camStreamId: string | null = null;
+    let authenticated = false;
+
+    ws.on("message", (data, isBinary) => {
+      if (isBinary) {
+        // Binary frames = WebM video chunks from MediaRecorder
+        if (authenticated && camStreamId) {
+          writeToBrowserCamera(camStreamId, data as Buffer);
+        }
+        return;
+      }
+      try {
+        const msg = JSON.parse(data.toString());
+
+        if (msg.type === "cam_auth") {
+          const entry = cameraTokens.get(String(msg.token));
+          if (!entry || Date.now() > entry.expires) {
+            ws.send(JSON.stringify({ type: "cam_auth_fail", message: "Invalid or expired camera link" }));
+            return;
+          }
+          authenticated = true;
+          camStreamId = entry.streamId;
+          const stream = storage.getStream(entry.streamId);
+          ws.send(JSON.stringify({
+            type: "cam_auth_ok",
+            streamId: entry.streamId,
+            streamStatus: stream?.status || "idle",
+          }));
+          return;
+        }
+
+        if (!authenticated || !camStreamId) return;
+
+        if (msg.type === "cam_start") {
+          browserCameraStreams.add(camStreamId);
+          const stream = storage.getStream(camStreamId);
+          if (stream && stream.status !== "streaming" && stream.status !== "reconnecting") {
+            startStream(camStreamId).catch((e: any) => {
+              ws.send(JSON.stringify({ type: "cam_error", message: e.message }));
+            });
+          }
+        }
+
+        if (msg.type === "cam_stop") {
+          browserCameraStreams.delete(camStreamId);
+          stopStream(camStreamId);
+          ws.send(JSON.stringify({ type: "cam_stopped" }));
+        }
+      } catch {}
+    });
+
+    ws.on("close", () => {
+      if (camStreamId) {
+        browserCameraStreams.delete(camStreamId);
+        stopStream(camStreamId);
+      }
+    });
   });
 
   startLiveCountPolling();

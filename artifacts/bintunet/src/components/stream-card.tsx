@@ -12,7 +12,7 @@ import {
   Play, Square, RotateCcw, Trash2, ChevronDown, ChevronUp,
   Volume2, VolumeX, Monitor, Smartphone, Settings2, Terminal,
   Video, Camera, Radio, Info, Wifi, Usb, HelpCircle, Youtube,
-  Link2, Copy, Check, BarChart2, Mic,
+  Link2, Copy, Check, BarChart2,
 } from "lucide-react";
 import { SiTiktok } from "react-icons/si";
 import type { StreamConfig } from "@/types/schema";
@@ -555,38 +555,6 @@ export function StreamCard({
                 </div>
               </div>
 
-              {/* Mic input */}
-              <div className="space-y-2 border-t pt-3">
-                <div className="flex items-center justify-between">
-                  <Label className="text-sm flex items-center gap-1.5">
-                    <Mic className="w-3.5 h-3.5 text-orange-500" /> Mic Input
-                    <span className="text-muted-foreground font-normal text-xs">(speak over muted video)</span>
-                  </Label>
-                  <div className="flex items-center gap-2">
-                    <Switch
-                      checked={!!stream.micEnabled}
-                      onCheckedChange={(v) => onUpdate(stream.id, { micEnabled: v })}
-                      disabled={isActive}
-                      data-testid={`switch-mic-${stream.id}`}
-                    />
-                    <span className="text-xs text-muted-foreground">{stream.micEnabled ? "On" : "Off"}</span>
-                  </div>
-                </div>
-                {stream.micEnabled && (
-                  <Input
-                    placeholder="Mic device (e.g. hw:1,0 / default / /dev/dsp)"
-                    value={stream.micDevice ?? ""}
-                    onChange={(e) => onUpdate(stream.id, { micDevice: e.target.value })}
-                    disabled={isActive}
-                    data-testid={`input-mic-${stream.id}`}
-                  />
-                )}
-                {stream.micEnabled && (
-                  <p className="text-xs text-muted-foreground">
-                    Linux: <code className="bg-muted px-1 rounded">arecord -l</code> to list devices. Use <code className="bg-muted px-1 rounded">hw:1,0</code> or <code className="bg-muted px-1 rounded">default</code>.
-                  </p>
-                )}
-              </div>
             </CollapsibleContent>
           </Collapsible>
 
