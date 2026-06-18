@@ -206,28 +206,48 @@ function PositionSliders({ pos, onChange, label, accent }: {
   label?: string;
   accent?: string;
 }) {
+  const defaultPos = useRef<OverlayPosition>(pos);
+
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
       <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", textTransform: "uppercase", letterSpacing: "0.07em" }}>
         {label || "Position"}
       </div>
-      {(["x", "y"] as const).map((axis) => (
-        <div key={axis} style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          <span style={{ fontSize: 11, color: "rgba(255,255,255,0.5)", width: 14, fontWeight: 700 }}>
-            {axis.toUpperCase()}
-          </span>
-          <input
-            type="range"
-            min={0} max={100} step={1}
-            value={pos[axis]}
-            onChange={(e) => onChange({ ...pos, [axis]: Number(e.target.value) })}
-            style={{ flex: 1, accentColor: accent || "#667eea", cursor: "pointer" }}
-          />
-          <span style={{ fontSize: 11, color: "rgba(255,255,255,0.5)", width: 30, textAlign: "right" }}>
-            {pos[axis]}%
-          </span>
-        </div>
-      ))}
+      {(["x", "y"] as const).map((axis) => {
+        const delta = pos[axis] - defaultPos.current[axis];
+        return (
+          <div key={axis} style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <span style={{ fontSize: 11, color: "rgba(255,255,255,0.5)", width: 14, fontWeight: 700 }}>
+                {axis.toUpperCase()}
+              </span>
+              <input
+                type="range"
+                min={0} max={100} step={1}
+                value={pos[axis]}
+                onChange={(e) => onChange({ ...pos, [axis]: Number(e.target.value) })}
+                style={{ flex: 1, accentColor: accent || "#667eea", cursor: "pointer" }}
+              />
+              <span style={{ fontSize: 11, color: "rgba(255,255,255,0.5)", width: 30, textAlign: "right" }}>
+                {pos[axis]}%
+              </span>
+            </div>
+            <div style={{ paddingLeft: 24, minHeight: 16 }}>
+              {delta !== 0 && (
+                <span style={{
+                  fontSize: 10, fontWeight: 700, letterSpacing: "0.04em",
+                  color: delta > 0 ? "#34d399" : "#f87171",
+                  background: delta > 0 ? "rgba(52,211,153,0.1)" : "rgba(248,113,113,0.1)",
+                  border: `1px solid ${delta > 0 ? "rgba(52,211,153,0.25)" : "rgba(248,113,113,0.25)"}`,
+                  borderRadius: 4, padding: "1px 6px",
+                }}>
+                  {delta > 0 ? "+" : ""}{delta}%
+                </span>
+              )}
+            </div>
+          </div>
+        );
+      })}
     </div>
   );
 }

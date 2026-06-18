@@ -775,8 +775,7 @@ export function toggleMute(streamId: string, muted: boolean) {
   const proc = activeStreams.get(streamId);
   if (proc) {
     proc.muted = muted;
-    sendLog(streamId, muted ? "Audio muted - restarting stream..." : "Audio unmuted - restarting stream...");
-    restartStream(streamId);
+    sendLog(streamId, muted ? "Audio muted (applies on next stream start)" : "Audio unmuted (applies on next stream start)");
   }
 }
 
