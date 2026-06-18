@@ -430,7 +430,7 @@ function makeStallWatchdog(
   }, STALL_TIMEOUT_MS);
 }
 
-export async function startStream(streamId: string, reuseUrl = false) {
+export async function startStream(streamId: string, reuseUrl = false, keepStatus = false) {
   const stream = storage.getStream(streamId);
   if (!stream) throw new Error("Stream not found");
 
@@ -459,7 +459,8 @@ export async function startStream(streamId: string, reuseUrl = false) {
   sendLog(streamId, `Quality: ${stream.quality} | FPS: ${stream.fps} | Layout: ${stream.ratio}`);
   sendLog(streamId, `Audio: ${stream.muted ? "Muted" : "On"} | Auto-restart: ${stream.autoRestart ? "On" : "Off"}`);
   sendLog(streamId, `Overlay: burn-in enabled (canvas → FFmpeg pipe)`);
-  sendStatus(streamId, "reconnecting");
+  // keepStatus=true: mute/unmute restart — stay "streaming" on dashboard, no flash
+  if (!keepStatus) sendStatus(streamId, "reconnecting");
 
   try {
     if (sourceType === "tiktok") {
@@ -823,10 +824,11 @@ export function toggleMute(streamId: string, muted: boolean) {
   // so the operator doesn't see a jarring reconnect flash on the dashboard.
   // The stream is actually down for ~200ms which is hidden by platform buffers.
 
-  // Restart with cached URL (no 20-35s re-resolution)
+  // Restart with cached URL (no 20-35s re-resolution).
+  // keepStatus=true → status stays "streaming" the whole time; no dashboard flash.
   setTimeout(() => {
     if (!storage.getStream(streamId)) return;
-    startStream(streamId, true).catch((e: any) => {
+    startStream(streamId, true /* reuseUrl */, true /* keepStatus */).catch((e: any) => {
       sendLog(streamId, `Mute restart failed: ${e.message}`);
       sendStatus(streamId, "error");
     });
