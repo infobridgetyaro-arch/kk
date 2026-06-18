@@ -1,17 +1,34 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 
+interface OverlayPosition { x: number; y: number; }
+
 interface BroadcastState {
   newsActive: boolean;
   newsText: string;
   newsStyle: string;
+  newsPosition: OverlayPosition;
+  mobileNewsPosition: OverlayPosition;
   adActive: boolean;
   adText: string;
   adSub: string;
   adStyle: string;
+  adPosition: OverlayPosition;
+  mobileAdPosition: OverlayPosition;
   breakActive: boolean;
   breakText: string;
   breakStyle: string;
   chatStyle: string;
+  chatBurnActive: boolean;
+  chatBurnPosition: OverlayPosition;
+  mobileChatBurnPosition: OverlayPosition;
+  statsActive: boolean;
+  statsPosition: OverlayPosition;
+  mobileStatsPosition: OverlayPosition;
+  subsOverlayActive: boolean;
+  subsStyle: string;
+  subsPosition: OverlayPosition;
+  mobileSubsPosition: OverlayPosition;
+  subsGoal: number;
 }
 
 interface ChatMessage {
@@ -117,76 +134,114 @@ function Avatar({ msg, size = 34 }: { msg: ChatMessage; size?: number }) {
 
 /* ─── Chat styles ─── */
 
-function TVChat({ messages, isMobile }: { messages: ChatMessage[]; isMobile?: boolean }) {
-  // Al Jazeera style: slides in from bottom-right, max 6 visible, auto-expire after 10s
-  const [visible, setVisible] = useState<(ChatMessage & { key: number; entering: boolean })[]>([]);
-  const counterRef = useRef(0);
+/* ─── Restream-style professional chat ─── */
+function TVChat({ messages, isMobile, pos }: { messages: ChatMessage[]; isMobile?: boolean; pos?: OverlayPosition }) {
+  type VisMsg = ChatMessage & { key: number; phase: "enter" | "visible" | "leave" };
+  const [queue, setQueue] = useState<VisMsg[]>([]);
+  const counter = useRef(0);
+  const timers = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map());
+  const MAX = 8;
+  const EXPIRE_MS = 8000;
 
   useEffect(() => {
     if (!messages.length) return;
     const last = messages[messages.length - 1];
-    const key = counterRef.current++;
-    setVisible((prev) => {
-      const already = prev.find((m) => m.id === last.id);
-      if (already) return prev;
-      return [...prev.slice(-5), { ...last, key, entering: true }];
+    const key = counter.current++;
+
+    setQueue((prev) => {
+      if (prev.find((m) => m.id === last.id)) return prev;
+      return [...prev.slice(-(MAX - 1)), { ...last, key, phase: "enter" }];
     });
-    // Mark as entered
-    setTimeout(() => {
-      setVisible((prev) => prev.map((m) => m.key === key ? { ...m, entering: false } : m));
-    }, 50);
-    // Auto-remove after 10s
-    setTimeout(() => {
-      setVisible((prev) => prev.filter((m) => m.key !== key));
-    }, 10000);
+
+    // enter → visible after one frame
+    const t1 = setTimeout(() =>
+      setQueue((prev) => prev.map((m) => m.key === key ? { ...m, phase: "visible" } : m)), 30);
+
+    // visible → leave after EXPIRE_MS
+    const t2 = setTimeout(() => {
+      setQueue((prev) => prev.map((m) => m.key === key ? { ...m, phase: "leave" } : m));
+      // remove after leave transition
+      const t3 = setTimeout(() =>
+        setQueue((prev) => prev.filter((m) => m.key !== key)), 380);
+      timers.current.set(key + 100000, t3);
+    }, EXPIRE_MS);
+
+    timers.current.set(key, t1);
+    timers.current.set(key + 50000, t2);
+
+    return () => {
+      clearTimeout(t1); clearTimeout(t2);
+    };
   }, [messages]);
 
-  const accentColor = (msg: ChatMessage) =>
-    msg.isOwner ? "#f59e0b" : msg.isModerator ? "#a78bfa" : msg.isMember ? "#34d399" : "#e53e3e";
+  useEffect(() => () => { timers.current.forEach(clearTimeout); }, []);
+
+  const accent = (msg: ChatMessage) =>
+    msg.isOwner ? "#fbbf24" : msg.isModerator ? "#a78bfa" : msg.isMember ? "#34d399" : "#64748b";
+
+  const posStyle: React.CSSProperties = pos
+    ? { left: `${pos.x}%`, top: `${pos.y}%` }
+    : { right: isMobile ? 6 : 16, bottom: isMobile ? 56 : 80 };
 
   return (
     <div style={{
-      position: "fixed", bottom: isMobile ? 60 : 110, right: isMobile ? 6 : 28,
-      display: "flex", flexDirection: "column", gap: 8, alignItems: "flex-end",
-      zIndex: 20, maxWidth: isMobile ? "calc(100vw - 14px)" : 340,
+      position: "fixed",
+      ...posStyle,
+      display: "flex", flexDirection: "column", gap: 5, justifyContent: "flex-end",
+      zIndex: 20,
+      width: isMobile ? "calc(100vw - 12px)" : 340,
+      maxWidth: "calc(100vw - 12px)",
+      pointerEvents: "none",
     }}>
-      {visible.map((msg) => (
-        <div
-          key={msg.key}
-          style={{
-            background: "rgba(0,0,0,0.88)",
-            backdropFilter: "blur(16px)",
-            border: `1px solid rgba(255,255,255,0.1)`,
-            borderLeft: `3px solid ${accentColor(msg)}`,
-            borderRadius: "10px 10px 10px 10px",
-            padding: isMobile ? "8px 10px" : "10px 14px",
+      {queue.map((msg) => {
+        const entering = msg.phase === "enter";
+        const leaving  = msg.phase === "leave";
+        return (
+          <div key={msg.key} style={{
+            background: "rgba(5,5,20,0.92)",
+            backdropFilter: "blur(20px)",
+            border: "1px solid rgba(255,255,255,0.07)",
+            borderLeft: `3px solid ${accent(msg)}`,
+            borderRadius: 10,
+            padding: isMobile ? "7px 10px" : "9px 13px",
             display: "flex", gap: 8, alignItems: "flex-start",
-            minWidth: isMobile ? 140 : 200,
-            maxWidth: isMobile ? "calc(100vw - 14px)" : 340,
-            transform: msg.entering ? "translateX(60px)" : "translateX(0)",
-            opacity: msg.entering ? 0 : 1,
-            transition: "transform 0.4s cubic-bezier(0.34,1.56,0.64,1), opacity 0.3s ease",
-            boxShadow: "0 4px 24px rgba(0,0,0,0.6)",
             boxSizing: "border-box",
-          }}
-        >
-          <Avatar msg={msg} size={isMobile ? 22 : 30} />
-          <div style={{ minWidth: 0, flex: 1, overflow: "hidden" }}>
-            <div style={{
-              fontSize: isMobile ? 10 : 11, fontWeight: 800, color: accentColor(msg),
-              marginBottom: 2, display: "flex", alignItems: "center", gap: 5,
-              overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
-            }}>
-              {msg.authorName}
-              {msg.isOwner && <span style={{ fontSize: 7, background: "#f59e0b", color: "#000", padding: "1px 3px", borderRadius: 3, fontWeight: 900, flexShrink: 0 }}>HOST</span>}
-              {msg.isModerator && !msg.isOwner && <span style={{ fontSize: 7, background: "#6366f1", color: "#fff", padding: "1px 3px", borderRadius: 3, fontWeight: 900, flexShrink: 0 }}>MOD</span>}
-            </div>
-            <div style={{ fontSize: isMobile ? 11 : 13, color: "#fff", lineHeight: 1.4, wordBreak: "break-word", fontWeight: 400 }}>
-              {msg.text}
+            maxWidth: "100%",
+            overflow: "hidden",
+            boxShadow: "0 4px 20px rgba(0,0,0,0.55)",
+            opacity: entering || leaving ? 0 : 1,
+            transform: entering ? "translateY(14px) scale(0.95)"
+              : leaving  ? "translateX(110%) scale(0.96)"
+              : "translateY(0) scale(1)",
+            transition: entering
+              ? "opacity 0.28s ease, transform 0.32s cubic-bezier(0.34,1.56,0.64,1)"
+              : leaving
+              ? "opacity 0.35s ease, transform 0.35s ease-in"
+              : "none",
+          }}>
+            <Avatar msg={msg} size={isMobile ? 22 : 28} />
+            <div style={{ minWidth: 0, flex: 1, overflow: "hidden" }}>
+              <div style={{
+                fontSize: isMobile ? 10 : 11, fontWeight: 800, color: accent(msg),
+                marginBottom: 2, display: "flex", alignItems: "center", gap: 4,
+              }}>
+                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, minWidth: 0 }}>
+                  {msg.authorName}
+                </span>
+                {msg.isOwner && <span style={{ fontSize: 8, background: "#fbbf24", color: "#000", padding: "1px 4px", borderRadius: 3, fontWeight: 900, flexShrink: 0 }}>HOST</span>}
+                {msg.isModerator && !msg.isOwner && <span style={{ fontSize: 8, background: "#6366f1", color: "#fff", padding: "1px 4px", borderRadius: 3, fontWeight: 900, flexShrink: 0 }}>MOD</span>}
+              </div>
+              <div style={{
+                fontSize: isMobile ? 11 : 13, color: "rgba(255,255,255,0.9)",
+                lineHeight: 1.45, wordBreak: "break-word", overflow: "hidden",
+                display: "-webkit-box", WebkitLineClamp: 3, WebkitBoxOrient: "vertical",
+              }}>
+                {msg.text}
+              </div>
             </div>
           </div>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }
@@ -362,45 +417,51 @@ function ToastChat({ messages, isMobile }: { messages: ChatMessage[]; isMobile?:
 
 /* ─── News overlays ─── */
 
-function NewsTicker({ text }: { text: string }) {
+function NewsTicker({ text, isMobile, yPct }: { text: string; isMobile?: boolean; yPct?: number }) {
+  // Duplicate text 4× so the seamless -50% loop always has enough content
+  const chunk = `${text}   ◆   ${text}   ◆   ${text}   ◆   ${text}   ◆   `;
+  const bottom = yPct !== undefined ? `${100 - yPct}%` : 0;
   return (
     <div style={{
-      position: "fixed", bottom: 0, left: 0, right: 0, zIndex: 30,
-      display: "flex", alignItems: "stretch", height: 48,
-      background: "#000",
-      borderTop: "1px solid rgba(255,255,255,0.1)",
+      position: "fixed", bottom, left: 0, right: 0, zIndex: 30,
+      display: "flex", alignItems: "stretch", height: isMobile ? 40 : 48,
+      background: "rgba(0,0,0,0.96)",
+      borderTop: "2px solid #cc0001",
     }}>
+      {/* LIVE badge */}
       <div style={{
         background: "#cc0001",
-        color: "#fff", fontWeight: 900, fontSize: 12,
-        padding: "0 20px",
-        display: "flex", alignItems: "center", gap: 8,
+        color: "#fff", fontWeight: 900, fontSize: isMobile ? 10 : 12,
+        padding: isMobile ? "0 12px" : "0 18px",
+        display: "flex", alignItems: "center", gap: 6,
         letterSpacing: "0.06em", textTransform: "uppercase",
         flexShrink: 0,
-        minWidth: 80,
       }}>
         <span style={{
-          width: 7, height: 7, borderRadius: "50%", background: "#fff",
-          display: "inline-block", animation: "pulse 1s infinite",
-          boxShadow: "0 0 6px #fff",
+          width: 6, height: 6, borderRadius: "50%", background: "#fff",
+          display: "inline-block", flexShrink: 0,
+          animation: "nt-pulse 1s infinite", boxShadow: "0 0 6px #fff",
         }} />
         LIVE
       </div>
-      <div style={{ flex: 1, overflow: "hidden", position: "relative", display: "flex", alignItems: "center" }}>
+      {/* Scrolling text — two identical chunks, -50% translation = seamless loop */}
+      <div style={{ flex: 1, overflow: "hidden", display: "flex", alignItems: "center" }}>
         <div style={{
-          display: "inline-block",
-          whiteSpace: "nowrap",
-          color: "#fff", fontSize: 14, fontWeight: 600,
-          animation: "ticker-scroll 20s linear infinite",
-          paddingLeft: "100%",
-          letterSpacing: "0.01em",
+          display: "flex", flexShrink: 0,
+          animation: "nt-marquee 32s linear infinite",
+          willChange: "transform",
         }}>
-          {text}&nbsp;&nbsp;&nbsp;•&nbsp;&nbsp;&nbsp;{text}&nbsp;&nbsp;&nbsp;•&nbsp;&nbsp;&nbsp;{text}
+          <span style={{ whiteSpace: "nowrap", paddingRight: 80, color: "#fff", fontSize: isMobile ? 12 : 14, fontWeight: 600 }}>
+            {chunk}
+          </span>
+          <span style={{ whiteSpace: "nowrap", paddingRight: 80, color: "#fff", fontSize: isMobile ? 12 : 14, fontWeight: 600 }}>
+            {chunk}
+          </span>
         </div>
       </div>
       <style>{`
-        @keyframes ticker-scroll { 0%{transform:translateX(0);} 100%{transform:translateX(-33.33%);} }
-        @keyframes pulse { 0%,100%{opacity:1;} 50%{opacity:0.3;} }
+        @keyframes nt-marquee { from{transform:translateX(0)} to{transform:translateX(-50%)} }
+        @keyframes nt-pulse   { 0%,100%{opacity:1} 50%{opacity:0.25} }
       `}</style>
     </div>
   );
@@ -494,48 +555,56 @@ function SpotlightNews({ text }: { text: string }) {
   );
 }
 
-function CrawlNews({ text }: { text: string }) {
+function CrawlNews({ text, isMobile }: { text: string; isMobile?: boolean }) {
   const items = text.split("•").map((t) => t.trim()).filter(Boolean);
-  if (!items.length) return <NewsTicker text={text} />;
+  if (!items.length) return <NewsTicker text={text} isMobile={isMobile} />;
+  // Two sets of items → seamless -50% loop
+  const renderItems = (prefix: string) => [...items, ...items].map((item, i) => (
+    <span key={`${prefix}-${i}`} style={{
+      color: "#fff", fontSize: isMobile ? 12 : 13, fontWeight: 500,
+      flexShrink: 0, display: "flex", alignItems: "center", gap: 14,
+      paddingRight: 40, whiteSpace: "nowrap",
+    }}>
+      <span style={{ color: "#cc0001", fontWeight: 900, flexShrink: 0 }}>■</span>
+      {item}
+    </span>
+  ));
   return (
     <div style={{
       position: "fixed", bottom: 0, left: 0, right: 0, zIndex: 30,
-      background: "rgba(0,0,0,0.95)",
+      background: "rgba(0,0,0,0.96)",
       borderTop: "2px solid #cc0001",
     }}>
-      <div style={{ display: "flex", alignItems: "stretch" }}>
+      <div style={{ display: "flex", alignItems: "stretch", height: isMobile ? 40 : 44 }}>
         <div style={{
           background: "#cc0001", color: "#fff",
-          fontSize: 10, fontWeight: 900,
-          padding: "0 14px", display: "flex", alignItems: "center",
+          fontSize: isMobile ? 9 : 10, fontWeight: 900,
+          padding: isMobile ? "0 10px" : "0 14px",
+          display: "flex", alignItems: "center",
           textTransform: "uppercase", letterSpacing: "0.08em",
           flexShrink: 0,
         }}>
           NEWS
         </div>
-        <div style={{ overflow: "hidden", flex: 1, position: "relative", height: 40 }}>
+        <div style={{ overflow: "hidden", flex: 1, display: "flex", alignItems: "center" }}>
           <div style={{
-            display: "flex", gap: 40, alignItems: "center", height: "100%",
-            animation: "crawl-scroll 30s linear infinite",
-            whiteSpace: "nowrap",
+            display: "flex", alignItems: "center",
+            animation: "crawl-loop 36s linear infinite",
+            willChange: "transform",
           }}>
-            {[...items, ...items].map((item, i) => (
-              <span key={i} style={{ color: "#fff", fontSize: 13, fontWeight: 500, flexShrink: 0, display: "flex", alignItems: "center", gap: 16 }}>
-                <span style={{ color: "#cc0001", fontWeight: 900 }}>■</span>
-                {item}
-              </span>
-            ))}
+            {renderItems("a")}
+            {renderItems("b")}
           </div>
         </div>
       </div>
-      <style>{`@keyframes crawl-scroll { 0%{transform:translateX(0);} 100%{transform:translateX(-50%);} }`}</style>
+      <style>{`@keyframes crawl-loop { from{transform:translateX(0)} to{transform:translateX(-50%)} }`}</style>
     </div>
   );
 }
 
 /* ─── Ad overlays ─── */
 
-function BannerAd({ text, sub }: { text: string; sub: string }) {
+function BannerAd({ text, sub, isMobile }: { text: string; sub: string; isMobile?: boolean }) {
   return (
     <div style={{
       position: "fixed", top: 0, left: 0, right: 0, zIndex: 40,
@@ -543,40 +612,45 @@ function BannerAd({ text, sub }: { text: string; sub: string }) {
     }}>
       <div style={{
         background: "linear-gradient(90deg, #667eea 0%, #764ba2 50%, #f093fb 100%)",
-        padding: "14px 24px",
-        display: "flex", alignItems: "center", justifyContent: "space-between",
+        padding: isMobile ? "10px 12px" : "14px 24px",
+        display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8,
+        overflow: "hidden",
       }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-          <span style={{ background: "rgba(255,255,255,0.2)", color: "#fff", fontSize: 9, fontWeight: 900, padding: "3px 8px", borderRadius: 4, textTransform: "uppercase", letterSpacing: "0.1em" }}>📣 SPONSORED</span>
-          <div>
-            <div style={{ color: "#fff", fontSize: 16, fontWeight: 800 }}>{text}</div>
-            <div style={{ color: "rgba(255,255,255,0.8)", fontSize: 12, marginTop: 1 }}>{sub}</div>
+        <div style={{ display: "flex", alignItems: "center", gap: isMobile ? 8 : 14, minWidth: 0, flex: 1, overflow: "hidden" }}>
+          {!isMobile && <span style={{ background: "rgba(255,255,255,0.2)", color: "#fff", fontSize: 9, fontWeight: 900, padding: "3px 8px", borderRadius: 4, textTransform: "uppercase", letterSpacing: "0.1em", flexShrink: 0 }}>📣 AD</span>}
+          <div style={{ minWidth: 0, overflow: "hidden" }}>
+            <div style={{ color: "#fff", fontSize: isMobile ? 13 : 16, fontWeight: 800, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{text}</div>
+            <div style={{ color: "rgba(255,255,255,0.8)", fontSize: isMobile ? 10 : 12, marginTop: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{sub}</div>
           </div>
         </div>
-        <button style={{ background: "#fff", color: "#764ba2", border: "none", borderRadius: 8, padding: "8px 20px", fontWeight: 800, fontSize: 13, cursor: "pointer" }}>Learn More →</button>
+        <button style={{ background: "#fff", color: "#764ba2", border: "none", borderRadius: 8, padding: isMobile ? "5px 10px" : "8px 20px", fontWeight: 800, fontSize: isMobile ? 11 : 13, cursor: "pointer", flexShrink: 0 }}>
+          {isMobile ? "Tap →" : "Learn More →"}
+        </button>
       </div>
       <style>{`@keyframes slide-down { from{opacity:0;transform:translateY(-100%);} to{opacity:1;transform:translateY(0);} }`}</style>
     </div>
   );
 }
 
-function CornerAd({ text }: { text: string }) {
+function CornerAd({ text, isMobile }: { text: string; isMobile?: boolean }) {
   return (
     <div style={{
-      position: "fixed", top: 70, right: 24, zIndex: 40,
+      position: "fixed", top: isMobile ? 50 : 70, right: isMobile ? 8 : 24, zIndex: 40,
       animation: "corner-pop 0.5s cubic-bezier(0.34,1.56,0.64,1)",
+      maxWidth: isMobile ? "calc(100vw - 16px)" : 260,
     }}>
       <div style={{
         background: "linear-gradient(135deg, #f6d365, #fda085)",
-        borderRadius: 14, padding: "12px 16px",
-        display: "flex", alignItems: "center", gap: 10,
+        borderRadius: 14, padding: isMobile ? "8px 12px" : "12px 16px",
+        display: "flex", alignItems: "center", gap: 8,
         boxShadow: "0 8px 32px rgba(246,211,101,0.45)",
         animation: "corner-float 3s ease-in-out infinite",
+        overflow: "hidden",
       }}>
-        <span style={{ fontSize: 22 }}>🎉</span>
-        <div>
-          <div style={{ color: "#fff", fontSize: 13, fontWeight: 800 }}>{text}</div>
-          <div style={{ color: "rgba(255,255,255,0.85)", fontSize: 10 }}>Limited time only</div>
+        <span style={{ fontSize: isMobile ? 18 : 22, flexShrink: 0 }}>🎉</span>
+        <div style={{ minWidth: 0, overflow: "hidden" }}>
+          <div style={{ color: "#fff", fontSize: isMobile ? 12 : 13, fontWeight: 800, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{text}</div>
+          <div style={{ color: "rgba(255,255,255,0.85)", fontSize: isMobile ? 9 : 10 }}>Limited time only</div>
         </div>
       </div>
       <style>{`
@@ -620,23 +694,24 @@ function FullscreenAd({ text, sub }: { text: string; sub: string }) {
   );
 }
 
-function StripAd({ text }: { text: string }) {
+function StripAd({ text, isMobile }: { text: string; isMobile?: boolean }) {
   return (
     <div style={{
-      position: "fixed", bottom: 50, left: 0, right: 0, zIndex: 40,
+      position: "fixed", bottom: isMobile ? 44 : 50, left: 0, right: 0, zIndex: 40,
       animation: "slide-up 0.5s cubic-bezier(0.34,1.56,0.64,1)",
     }}>
       <div style={{
         background: "linear-gradient(90deg, #11998e, #38ef7d)",
-        padding: "12px 24px",
-        display: "flex", alignItems: "center", justifyContent: "space-between",
+        padding: isMobile ? "8px 12px" : "12px 24px",
+        display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8,
         boxShadow: "0 -4px 24px rgba(56,239,125,0.3)",
+        overflow: "hidden",
       }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-          <span style={{ fontSize: 20 }}>🛍️</span>
-          <span style={{ color: "#fff", fontWeight: 800, fontSize: 15 }}>{text}</span>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, overflow: "hidden", flex: 1 }}>
+          <span style={{ fontSize: isMobile ? 16 : 20, flexShrink: 0 }}>🛍️</span>
+          <span style={{ color: "#fff", fontWeight: 800, fontSize: isMobile ? 12 : 15, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{text}</span>
         </div>
-        <button style={{ background: "rgba(255,255,255,0.25)", color: "#fff", border: "1px solid rgba(255,255,255,0.4)", borderRadius: 8, padding: "6px 16px", fontWeight: 800, fontSize: 12, cursor: "pointer" }}>Tap Here</button>
+        <button style={{ background: "rgba(255,255,255,0.25)", color: "#fff", border: "1px solid rgba(255,255,255,0.4)", borderRadius: 8, padding: isMobile ? "4px 10px" : "6px 16px", fontWeight: 800, fontSize: isMobile ? 11 : 12, cursor: "pointer", flexShrink: 0 }}>Tap Here</button>
       </div>
       <style>{`@keyframes slide-up { from{opacity:0;transform:translateY(100%);} to{opacity:1;transform:translateY(0);} }`}</style>
     </div>
@@ -793,43 +868,101 @@ function CountdownBreak({ text, style: bStyle }: { text: string; style: string }
 
 /* ─── Stats bar ─── */
 
-function StatsBar({ subs, viewers }: { subs: string | null; viewers: string | null }) {
+function StatsBar({ subs, viewers, pos, isMobile }: {
+  subs: string | null; viewers: string | null;
+  pos?: OverlayPosition; isMobile?: boolean;
+}) {
   if (!subs && !viewers) return null;
+  const posStyle: React.CSSProperties = pos
+    ? { left: `${pos.x}%`, top: `${pos.y}%` }
+    : { top: 16, left: 16 };
   return (
     <div style={{
-      position: "fixed", top: 16, left: 16, zIndex: 20,
-      display: "flex", gap: 8,
+      position: "fixed", ...posStyle, zIndex: 20,
+      display: "flex", gap: 5, flexWrap: "wrap", maxWidth: isMobile ? "calc(100vw - 32px)" : undefined,
     }}>
       <div style={{
-        background: "rgba(0,0,0,0.82)", backdropFilter: "blur(12px)",
+        background: "rgba(0,0,0,0.85)", backdropFilter: "blur(14px)",
         border: "1px solid rgba(255,255,255,0.1)",
-        borderRadius: 10, padding: "6px 14px",
-        display: "flex", alignItems: "center", gap: 8,
+        borderRadius: 9, padding: isMobile ? "4px 10px" : "6px 14px",
+        display: "flex", alignItems: "center", gap: 7,
       }}>
-        <div style={{ width: 7, height: 7, borderRadius: "50%", background: "#e53e3e", boxShadow: "0 0 6px #e53e3e", animation: "pulse 1.2s infinite" }} />
-        <span style={{ color: "#fff", fontSize: 11, fontWeight: 800, letterSpacing: "0.04em" }}>LIVE</span>
-        <style>{`@keyframes pulse { 0%,100%{opacity:1;} 50%{opacity:0.3;} }`}</style>
+        <div style={{ width: 6, height: 6, borderRadius: "50%", background: "#e53e3e", boxShadow: "0 0 7px #e53e3e", animation: "sb-pulse 1.2s infinite", flexShrink: 0 }} />
+        <span style={{ color: "#fff", fontSize: isMobile ? 10 : 11, fontWeight: 800, letterSpacing: "0.05em" }}>LIVE</span>
+        <style>{`@keyframes sb-pulse { 0%,100%{opacity:1} 50%{opacity:0.25} }`}</style>
       </div>
       {subs && (
         <div style={{
-          background: "rgba(0,0,0,0.82)", backdropFilter: "blur(12px)",
-          border: "1px solid rgba(167,139,250,0.25)", borderRadius: 10,
-          padding: "6px 14px", display: "flex", alignItems: "center", gap: 6,
+          background: "rgba(0,0,0,0.85)", backdropFilter: "blur(14px)",
+          border: "1px solid rgba(167,139,250,0.3)", borderRadius: 9,
+          padding: isMobile ? "4px 10px" : "6px 14px",
+          display: "flex", alignItems: "center", gap: 5,
         }}>
-          <span style={{ color: "#a78bfa", fontSize: 13, fontWeight: 900 }}>{subs}</span>
-          <span style={{ color: "rgba(255,255,255,0.5)", fontSize: 10 }}>subs</span>
+          <span style={{ color: "#a78bfa", fontSize: isMobile ? 12 : 14, fontWeight: 900, fontVariantNumeric: "tabular-nums" }}>{subs}</span>
+          <span style={{ color: "rgba(255,255,255,0.45)", fontSize: isMobile ? 9 : 10 }}>subs</span>
         </div>
       )}
       {viewers && (
         <div style={{
-          background: "rgba(0,0,0,0.82)", backdropFilter: "blur(12px)",
-          border: "1px solid rgba(52,211,153,0.25)", borderRadius: 10,
-          padding: "6px 14px", display: "flex", alignItems: "center", gap: 6,
+          background: "rgba(0,0,0,0.85)", backdropFilter: "blur(14px)",
+          border: "1px solid rgba(52,211,153,0.3)", borderRadius: 9,
+          padding: isMobile ? "4px 10px" : "6px 14px",
+          display: "flex", alignItems: "center", gap: 5,
         }}>
-          <span style={{ color: "#34d399", fontSize: 13, fontWeight: 900 }}>{viewers}</span>
-          <span style={{ color: "rgba(255,255,255,0.5)", fontSize: 10 }}>viewers</span>
+          <span style={{ color: "#34d399", fontSize: isMobile ? 12 : 14, fontWeight: 900, fontVariantNumeric: "tabular-nums" }}>{viewers}</span>
+          <span style={{ color: "rgba(255,255,255,0.45)", fontSize: isMobile ? 9 : 10 }}>viewers</span>
         </div>
       )}
+    </div>
+  );
+}
+
+/* ─── Subscriber count overlay (stage page) ─── */
+
+function SubsDisplay({ subs, subsStyle, pos, isMobile }: {
+  subs: string | null; subsStyle: string;
+  pos?: OverlayPosition; isMobile?: boolean;
+}) {
+  if (!subs) return null;
+  const posStyle: React.CSSProperties = pos
+    ? { left: `${pos.x}%`, top: `${pos.y}%` }
+    : { top: 16, right: isMobile ? 8 : 80 };
+
+  if (subsStyle === "Minimal") {
+    return (
+      <div style={{ position: "fixed", ...posStyle, zIndex: 20, animation: "subs-pop 0.4s cubic-bezier(0.34,1.56,0.64,1)" }}>
+        <div style={{ color: "#a78bfa", fontSize: isMobile ? 16 : 22, fontWeight: 900, fontVariantNumeric: "tabular-nums", textShadow: "0 0 20px rgba(167,139,250,0.5)" }}>
+          {subs} <span style={{ fontSize: "0.5em", opacity: 0.6, fontWeight: 600 }}>subs</span>
+        </div>
+        <style>{`@keyframes subs-pop { from{opacity:0;transform:scale(0.8)} to{opacity:1;transform:scale(1)} }`}</style>
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ position: "fixed", ...posStyle, zIndex: 20, animation: "subs-pop 0.4s cubic-bezier(0.34,1.56,0.64,1)" }}>
+      <div style={{
+        background: "rgba(5,5,20,0.9)", backdropFilter: "blur(20px)",
+        border: "1px solid rgba(167,139,250,0.3)", borderRadius: isMobile ? 10 : 14,
+        padding: isMobile ? "8px 14px" : "12px 20px", textAlign: "center",
+        boxShadow: "0 8px 32px rgba(167,139,250,0.15)",
+        minWidth: isMobile ? 90 : 120,
+      }}>
+        <div style={{
+          color: "#a78bfa", fontSize: isMobile ? 22 : 32, fontWeight: 900,
+          fontVariantNumeric: "tabular-nums", letterSpacing: "-0.02em",
+          lineHeight: 1, animation: "subs-count-pulse 2s ease-in-out infinite",
+        }}>
+          {subs}
+        </div>
+        <div style={{ color: "rgba(255,255,255,0.4)", fontSize: isMobile ? 9 : 10, textTransform: "uppercase", letterSpacing: "0.1em", fontWeight: 700, marginTop: 4 }}>
+          subscribers
+        </div>
+      </div>
+      <style>{`
+        @keyframes subs-pop { from{opacity:0;transform:scale(0.8)} to{opacity:1;transform:scale(1)} }
+        @keyframes subs-count-pulse { 0%,100%{text-shadow:0 0 16px rgba(167,139,250,0.4)} 50%{text-shadow:0 0 28px rgba(167,139,250,0.8)} }
+      `}</style>
     </div>
   );
 }
@@ -919,43 +1052,65 @@ export default function BroadcastPage() {
     }}>
       {/* Show idle screen only when no overlays are active and no chat yet */}
       {!hasOverlay && chat.length === 0 && <StageIdle connected={connected} />}
-      {/* Stats bar top-left */}
-      <StatsBar subs={stats.subs} viewers={stats.viewers} />
+      {/* Stats bar — position from broadcast state when active */}
+      {state?.statsActive
+        ? <StatsBar
+            subs={stats.subs} viewers={stats.viewers}
+            pos={isMobile ? state.mobileStatsPosition : state.statsPosition}
+            isMobile={isMobile}
+          />
+        : <StatsBar subs={stats.subs} viewers={stats.viewers} isMobile={isMobile} />
+      }
+
+      {/* Subscriber count overlay */}
+      {state?.subsOverlayActive && (
+        <SubsDisplay
+          subs={stats.subs}
+          subsStyle={state.subsStyle ?? "Card"}
+          pos={isMobile ? state.mobileSubsPosition : state.subsPosition}
+          isMobile={isMobile}
+        />
+      )}
 
       {/* Chat messages */}
       {state && !state.breakActive && !state.adActive && (() => {
+        const chatPos = state.chatBurnActive
+          ? (isMobile ? state.mobileChatBurnPosition : state.chatBurnPosition)
+          : undefined;
         switch (state.chatStyle) {
-          case "TV": return <TVChat messages={chat} isMobile={isMobile} />;
-          case "Bubble": return <BubbleChat messages={chat} isMobile={isMobile} />;
-          case "Neon": return <NeonChat messages={chat} isMobile={isMobile} />;
-          case "Glass": return <GlassChat messages={chat} isMobile={isMobile} />;
+          case "TV":      return <TVChat messages={chat} isMobile={isMobile} pos={chatPos} />;
+          case "Bubble":  return <BubbleChat messages={chat} isMobile={isMobile} />;
+          case "Neon":    return <NeonChat messages={chat} isMobile={isMobile} />;
+          case "Glass":   return <GlassChat messages={chat} isMobile={isMobile} />;
           case "Compact": return <CompactChat messages={chat} isMobile={isMobile} />;
-          case "Toast": return <ToastChat messages={chat} isMobile={isMobile} />;
-          default: return <TVChat messages={chat} isMobile={isMobile} />;
+          case "Toast":   return <ToastChat messages={chat} isMobile={isMobile} />;
+          default:        return <TVChat messages={chat} isMobile={isMobile} pos={chatPos} />;
         }
       })()}
 
       {/* News overlay */}
       {state?.newsActive && !state.breakActive && !state.adActive && (() => {
+        const newsPos = isMobile ? state.mobileNewsPosition : state.newsPosition;
+        const yPct = newsPos?.y;
         switch (state.newsStyle) {
-          case "Ticker": return <NewsTicker text={state.newsText} />;
-          case "Breaking": return <BreakingNews text={state.newsText} />;
+          case "Ticker":      return <NewsTicker text={state.newsText} isMobile={isMobile} yPct={yPct} />;
+          case "Breaking":    return <BreakingNews text={state.newsText} />;
           case "Lower Third": return <LowerThirdNews text={state.newsText} />;
-          case "Spotlight": return <SpotlightNews text={state.newsText} />;
-          case "Crawl": return <CrawlNews text={state.newsText} />;
-          default: return <NewsTicker text={state.newsText} />;
+          case "Spotlight":   return <SpotlightNews text={state.newsText} />;
+          case "Crawl":       return <CrawlNews text={state.newsText} isMobile={isMobile} />;
+          default:            return <NewsTicker text={state.newsText} isMobile={isMobile} yPct={yPct} />;
         }
       })()}
 
       {/* Ad overlay */}
       {state?.adActive && !state.breakActive && (() => {
         switch (state.adStyle) {
-          case "Banner": return <BannerAd text={state.adText} sub={state.adSub} />;
-          case "Corner Pop": return <CornerAd text={state.adText} />;
+          case "Banner":     return <BannerAd text={state.adText} sub={state.adSub} isMobile={isMobile} />;
+          case "Corner Pop": return <CornerAd text={state.adText} isMobile={isMobile} />;
           case "Fullscreen": return <FullscreenAd text={state.adText} sub={state.adSub} />;
-          case "Strip": return <StripAd text={state.adText} />;
-          case "Card": return <FullscreenAd text={state.adText} sub={state.adSub} />;
-          default: return <BannerAd text={state.adText} sub={state.adSub} />;
+          case "Strip":      return <StripAd text={state.adText} isMobile={isMobile} />;
+          case "Card":       return <FullscreenAd text={state.adText} sub={state.adSub} />;
+          default:           return <BannerAd text={state.adText} sub={state.adSub} isMobile={isMobile} />;
         }
       })()}
 

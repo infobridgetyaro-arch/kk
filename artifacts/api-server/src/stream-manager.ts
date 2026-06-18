@@ -266,14 +266,18 @@ function buildFFmpegArgs(
 
   const filterGraph = [
     // Scale + letterbox source with transparent bars (yuva420p carries alpha)
+    // force_original_aspect_ratio=decrease keeps aspect ratio; transparent pad fills bars
     `[0:v]scale=${scaleW}:${scaleH}:force_original_aspect_ratio=decrease,format=yuva420p,pad=${scaleW}:${scaleH}:(ow-iw)/2:(oh-ih)/2:color=black@0.0,setsar=1[_src]`,
-    // Lavfi black is the eternal base; source overlays on top.
-    // eof_action=pass → when source stream ends, pass lavfi black through.
-    // During normal operation source hides the black completely.
-    `[1:v][_src]overlay=0:0:eof_action=pass[_vid]`,
-    // Background gradient (from renderer pipe:3)
-    `[3:v]scale=${scaleW}:${scaleH}[_bg]`,
-    `[_bg][_vid]overlay=0:0:format=auto[_composed]`,
+    // Gradient pipe (pipe:3) — RGBA from OverlayRenderer bg mode
+    // When bgGradientActive=false the renderer emits all-transparent frames → _bg is invisible
+    `[3:v]format=rgba,scale=${scaleW}:${scaleH}[_bg]`,
+    // Layer 1: lavfi black (eternal base) + gradient on top.
+    // Gradient is transparent when inactive so base stays black.
+    `[1:v][_bg]overlay=0:0:format=auto[_base]`,
+    // Layer 2: video (with transparent letterbox bars) on top of gradient+black base.
+    // Transparent bars let the gradient show through the pillar/letter-box areas.
+    // eof_action=pass → shows _base (gradient or black) when source stream ends.
+    `[_base][_src]overlay=0:0:eof_action=pass[_composed]`,
     // UI overlay (from renderer pipe:4)
     `[4:v]scale=${scaleW}:${scaleH}[_ui]`,
     `[_composed][_ui]overlay=0:0:format=auto,format=yuv420p[_final]`,
