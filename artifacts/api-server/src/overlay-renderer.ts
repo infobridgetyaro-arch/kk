@@ -92,6 +92,15 @@ export interface OverlayState {
   mobileChatBurnPosition: OverlayPosition;
   mobileNewsPosition: OverlayPosition;
   mobileAdPosition: OverlayPosition;
+
+  // ── Element scale (50–200, 100 = actual size) ─────────────────────────────
+  statsScale: number;
+  subsScale: number;
+  chatBurnScale: number;
+  newsScale: number;
+  adScale: number;
+  guestScale: number;
+  subChartScale: number;
 }
 
 export function defaultOverlayState(): OverlayState {
@@ -143,6 +152,13 @@ export function defaultOverlayState(): OverlayState {
     mobileChatBurnPosition: { x: 2, y: 55 },
     mobileNewsPosition: { x: 0, y: 92 },
     mobileAdPosition: { x: 0, y: 0 },
+    statsScale: 100,
+    subsScale: 100,
+    chatBurnScale: 100,
+    newsScale: 100,
+    adScale: 100,
+    guestScale: 100,
+    subChartScale: 100,
   };
 }
 
@@ -342,6 +358,21 @@ export class OverlayRenderer {
     this._panelAlpha = 1;
   }
 
+  private withScaleAt(pos: OverlayPosition, mobilePos: OverlayPosition, scalePct: number, fn: () => void): void {
+    if (!scalePct || scalePct === 100) { fn(); return; }
+    const { ctx, W, H } = this;
+    const effPos = this.pos(pos, mobilePos);
+    const ax = this.px(effPos.x, W);
+    const ay = this.px(effPos.y, H);
+    const s = scalePct / 100;
+    ctx.save();
+    ctx.translate(ax, ay);
+    ctx.scale(s, s);
+    ctx.translate(-ax, -ay);
+    fn();
+    ctx.restore();
+  }
+
   // ── Easing helpers ─────────────────────────────────────────────────────────
 
   private easeInOut(t: number): number {
@@ -500,13 +531,14 @@ export class OverlayRenderer {
     this.alphas.subChart  = this.stepAlpha(this.alphas.subChart,  this.state.subChartActive && this.state.subChartData.length >= 2 && !!this.state.subs && !this.state.breakActive ? 1 : 0);
     this.alphas.break     = this.stepAlpha(this.alphas.break,     wantBreak);
 
-    this.withPanelAlpha(this.alphas.ad        * nonBreak, () => this.drawAd());
-    this.withPanelAlpha(this.alphas.news      * nonBreak, () => this.drawNews(t));
-    this.withPanelAlpha(this.alphas.subs      * nonBreak, () => this.drawSubsOverlay(t));
-    this.withPanelAlpha(this.alphas.chatBurn  * nonBreak, () => this.drawChatBurn(t));
-    this.withPanelAlpha(this.alphas.stats     * nonBreak, () => this.drawStats());
-    this.withPanelAlpha(this.alphas.subChart  * nonBreak, () => this.drawSubChart());
-    this.withPanelAlpha(this.alphas.guestName * nonBreak, () => this.drawGuestNameTag());
+    const { state } = this;
+    this.withPanelAlpha(this.alphas.ad        * nonBreak, () => this.withScaleAt(state.adPosition, state.mobileAdPosition, state.adScale ?? 100, () => this.drawAd()));
+    this.withPanelAlpha(this.alphas.news      * nonBreak, () => this.withScaleAt(state.newsPosition, state.mobileNewsPosition, state.newsScale ?? 100, () => this.drawNews(t)));
+    this.withPanelAlpha(this.alphas.subs      * nonBreak, () => this.withScaleAt(state.subsPosition, state.mobileSubsPosition, state.subsScale ?? 100, () => this.drawSubsOverlay(t)));
+    this.withPanelAlpha(this.alphas.chatBurn  * nonBreak, () => this.withScaleAt(state.chatBurnPosition, state.mobileChatBurnPosition, state.chatBurnScale ?? 100, () => this.drawChatBurn(t)));
+    this.withPanelAlpha(this.alphas.stats     * nonBreak, () => this.withScaleAt(state.statsPosition, state.mobileStatsPosition, state.statsScale ?? 100, () => this.drawStats()));
+    this.withPanelAlpha(this.alphas.subChart  * nonBreak, () => this.withScaleAt(state.subChartPosition, state.mobileSubChartPosition, state.subChartScale ?? 100, () => this.drawSubChart()));
+    this.withPanelAlpha(this.alphas.guestName * nonBreak, () => this.withScaleAt(state.guestPosition, state.mobileGuestPosition, state.guestScale ?? 100, () => this.drawGuestNameTag()));
     this.withPanelAlpha(this.alphas.superChat,            () => this.drawSuperChatNotification(activeSuperChat!, t));
     this.withPanelAlpha(this.alphas.subAlert,             () => this.drawSubAlert(t));
     this.withPanelAlpha(this.alphas.break,                () => this.drawBreak(t));

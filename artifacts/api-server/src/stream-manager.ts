@@ -773,10 +773,35 @@ export function restartStream(streamId: string) {
 export function toggleMute(streamId: string, muted: boolean) {
   storage.updateStream(streamId, { muted });
   const proc = activeStreams.get(streamId);
-  if (proc) {
-    proc.muted = muted;
-    sendLog(streamId, muted ? "Audio muted (applies on next stream start)" : "Audio unmuted (applies on next stream start)");
-  }
+  if (!proc) return;
+
+  proc.muted = muted;
+  sendLog(streamId, muted ? "Muting audio — restarting stream..." : "Unmuting audio — restarting stream...");
+
+  // Fast mute restart: remove from active map first so the exit handler sees no
+  // entry and returns early (preventing the stream from being cleaned up / deleted).
+  proc.autoRestart = false;
+  if (proc.watchdog) clearTimeout(proc.watchdog);
+  if (proc.stallWatchdog) clearInterval(proc.stallWatchdog);
+  proc.bgRenderer?.stop();
+  proc.uiRenderer?.stop();
+  activeStreams.delete(streamId);
+
+  // Kill the current FFmpeg process
+  try { proc.ffmpegProcess?.kill("SIGTERM"); } catch {}
+  setTimeout(() => { try { proc.ffmpegProcess?.kill("SIGKILL"); } catch {} }, 300);
+
+  // Keep status as reconnecting during the brief gap
+  sendStatus(streamId, "reconnecting");
+
+  // Restart immediately with the cached URL (no 20-35s re-resolution)
+  setTimeout(() => {
+    if (!storage.getStream(streamId)) return;
+    startStream(streamId, true).catch((e: any) => {
+      sendLog(streamId, `Mute restart failed: ${e.message}`);
+      sendStatus(streamId, "error");
+    });
+  }, 400);
 }
 
 export function isStreamActive(streamId: string): boolean {

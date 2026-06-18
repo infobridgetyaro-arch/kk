@@ -72,6 +72,14 @@ interface BroadcastState {
   mobileChatBurnPosition: OverlayPosition;
   mobileNewsPosition: OverlayPosition;
   mobileAdPosition: OverlayPosition;
+  // Element scale (50–200, 100 = actual size)
+  statsScale: number;
+  subsScale: number;
+  chatBurnScale: number;
+  newsScale: number;
+  adScale: number;
+  guestScale: number;
+  subChartScale: number;
 }
 
 let broadcastState: BroadcastState = {
@@ -120,6 +128,13 @@ let broadcastState: BroadcastState = {
   mobileChatBurnPosition: { x: 2, y: 55 },
   mobileNewsPosition: { x: 0, y: 92 },
   mobileAdPosition: { x: 0, y: 0 },
+  statsScale: 100,
+  subsScale: 100,
+  chatBurnScale: 100,
+  newsScale: 100,
+  adScale: 100,
+  guestScale: 100,
+  subChartScale: 100,
 };
 
 declare module "express-session" {

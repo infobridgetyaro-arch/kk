@@ -84,6 +84,13 @@ interface BroadcastState {
   mobileChatBurnPosition: OverlayPosition;
   mobileNewsPosition: OverlayPosition;
   mobileAdPosition: OverlayPosition;
+  statsScale: number;
+  subsScale: number;
+  chatBurnScale: number;
+  newsScale: number;
+  adScale: number;
+  guestScale: number;
+  subChartScale: number;
 }
 
 interface ControlRoomProps {
@@ -340,6 +347,33 @@ function LiveBadge({ label, active, accent }: { label: string; active: boolean; 
   );
 }
 
+function SizeSlider({ value, onChange, accent }: {
+  value: number;
+  onChange: (v: number) => void;
+  accent?: string;
+}) {
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+      <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", textTransform: "uppercase", letterSpacing: "0.07em" }}>
+        Size
+      </div>
+      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        <span style={{ fontSize: 10, color: "rgba(255,255,255,0.25)", width: 24 }}>50%</span>
+        <input
+          type="range"
+          min={50} max={200} step={5}
+          value={value}
+          onChange={(e) => onChange(Number(e.target.value))}
+          style={{ flex: 1, accentColor: accent || "#667eea", cursor: "pointer" }}
+        />
+        <span style={{ fontSize: 11, color: "rgba(255,255,255,0.55)", width: 36, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+          {value}%
+        </span>
+      </div>
+    </div>
+  );
+}
+
 function SectionDivider({ label }: { label: string }) {
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 10, margin: "4px 0" }}>
@@ -382,6 +416,13 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
     mobileChatBurnPosition: { x: 2, y: 55 },
     mobileNewsPosition: { x: 0, y: 92 },
     mobileAdPosition: { x: 0, y: 0 },
+    statsScale: 100,
+    subsScale: 100,
+    chatBurnScale: 100,
+    newsScale: 100,
+    adScale: 100,
+    guestScale: 100,
+    subChartScale: 100,
   });
 
   // Per-element countdown: key → seconds remaining
@@ -673,6 +714,7 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                 accent="#818cf8"
                 onChange={setPos("subsPosition")}
               />
+              <SizeSlider value={bs.subsScale} onChange={(v) => localUpdate({ subsScale: v })} accent="#818cf8" />
 
               <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
                 <ToggleButton
@@ -686,6 +728,7 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                     subsPosition: bs.subsPosition,
                     mobileSubsPosition: bs.mobileSubsPosition,
                     subsGoal: bs.subsGoal,
+                    subsScale: bs.subsScale,
                   })}
                   onDeactivate={() => stopOverlay({ subsOverlayActive: false })}
                 />
@@ -760,6 +803,7 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                 accent="#34d399"
                 onChange={setPos("chatBurnPosition")}
               />
+              <SizeSlider value={bs.chatBurnScale} onChange={(v) => localUpdate({ chatBurnScale: v })} accent="#34d399" />
 
               <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
                 <ToggleButton
@@ -772,6 +816,7 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                     chatBurnStyle: bs.chatBurnStyle,
                     chatBurnPosition: bs.chatBurnPosition,
                     mobileChatBurnPosition: bs.mobileChatBurnPosition,
+                    chatBurnScale: bs.chatBurnScale,
                   })}
                   onDeactivate={() => stopOverlay({ chatBurnActive: false })}
                 />
@@ -833,6 +878,7 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                 accent="#667eea"
                 onChange={setPos("newsPosition")}
               />
+              <SizeSlider value={bs.newsScale} onChange={(v) => localUpdate({ newsScale: v })} accent="#667eea" />
               <div style={{ padding: "8px 12px", borderRadius: 7, background: "rgba(102,126,234,0.06)", border: "1px solid rgba(102,126,234,0.15)", fontSize: 11, color: "rgba(255,255,255,0.38)", lineHeight: 1.5 }}>
                 Text, style, and animation are staged — applied when you tap <strong style={{ color: "#667eea" }}>Go Live</strong>.
               </div>
@@ -849,6 +895,7 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                     newsAnimation: bs.newsAnimation,
                     newsPosition: bs.newsPosition,
                     mobileNewsPosition: bs.mobileNewsPosition,
+                    newsScale: bs.newsScale,
                   })}
                   onDeactivate={() => stopOverlay({ newsActive: false })}
                 />
@@ -880,6 +927,7 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                 accent="#f97316"
                 onChange={setPos("guestPosition")}
               />
+              <SizeSlider value={bs.guestScale} onChange={(v) => localUpdate({ guestScale: v })} accent="#f97316" />
               <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
                 <ToggleButton
                   active={bs.guestNameActive}
@@ -893,6 +941,7 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                     guestStyle: bs.guestStyle,
                     guestPosition: bs.guestPosition,
                     mobileGuestPosition: bs.mobileGuestPosition,
+                    guestScale: bs.guestScale,
                   })}
                   onDeactivate={() => stopOverlay({ guestNameActive: false })}
                 />
@@ -932,6 +981,7 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                 accent="#f97316"
                 onChange={setPos("subChartPosition")}
               />
+              <SizeSlider value={bs.subChartScale} onChange={(v) => localUpdate({ subChartScale: v })} accent="#f97316" />
               <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
                 <ToggleButton
                   active={bs.subChartActive}
@@ -942,6 +992,7 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                     subChartActive: true,
                     subChartPosition: bs.subChartPosition,
                     mobileSubChartPosition: bs.mobileSubChartPosition,
+                    subChartScale: bs.subChartScale,
                   })}
                   onDeactivate={() => stopOverlay({ subChartActive: false })}
                 />
@@ -1019,6 +1070,7 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                 accent="#f093fb"
                 onChange={setPos("adPosition")}
               />
+              <SizeSlider value={bs.adScale} onChange={(v) => localUpdate({ adScale: v })} accent="#f093fb" />
               <div style={{ padding: "8px 12px", borderRadius: 7, background: "rgba(240,147,251,0.06)", border: "1px solid rgba(240,147,251,0.15)", fontSize: 11, color: "rgba(255,255,255,0.38)", lineHeight: 1.5 }}>
                 Text and style are staged — applied when you tap <strong style={{ color: "#f093fb" }}>Go Live</strong>.
               </div>
@@ -1035,6 +1087,7 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                     adStyle: bs.adStyle,
                     adPosition: bs.adPosition,
                     mobileAdPosition: bs.mobileAdPosition,
+                    adScale: bs.adScale,
                   })}
                   onDeactivate={() => stopOverlay({ adActive: false })}
                 />
