@@ -184,18 +184,32 @@ export function updateStreamOverlays(patch: Partial<OverlayState>) {
 
   // ── Break video transitions ──────────────────────────────────────────────
   if (nowBreakActive && nowBreakVideoUrl && (!prevBreakActive || !prevBreakVideoUrl)) {
-    // Break just activated (or video URL was added while break was already active)
-    const filename = path.basename(nowBreakVideoUrl.replace(/^\/api\/uploads\//, ""));
-    const filePath = path.join(process.cwd(), "uploads", filename);
-    if (fs.existsSync(filePath)) {
+    // Break just activated (or video URL was added while break was already active).
+    // Supports both uploaded local files (/api/uploads/…) and public HTTP/HTTPS URLs.
+    const isRemoteUrl = nowBreakVideoUrl.startsWith("http://") || nowBreakVideoUrl.startsWith("https://");
+    let breakSrc: string | null = null;
+
+    if (isRemoteUrl) {
+      // FFmpeg can stream from HTTP/HTTPS directly — no local file needed.
+      breakSrc = nowBreakVideoUrl;
+      logger.info({ url: nowBreakVideoUrl }, "Break video activated with remote URL");
+    } else {
+      const filename = path.basename(nowBreakVideoUrl.replace(/^\/api\/uploads\//, ""));
+      const filePath = path.join(process.cwd(), "uploads", filename);
+      if (fs.existsSync(filePath)) {
+        breakSrc = filePath;
+        logger.info({ filePath }, "Break video activated — restarting active streams");
+      } else {
+        logger.warn({ filePath }, "Break video file not found on disk");
+      }
+    }
+
+    if (breakSrc) {
       const streamIds = [...activeStreams.keys()];
       streamIds.forEach((streamId) => {
-        breakVideoFiles.set(streamId, filePath);
+        breakVideoFiles.set(streamId, breakSrc!);
         hardKillAndRestart(streamId, 300);
       });
-      logger.info({ filePath }, "Break video activated — restarting active streams");
-    } else {
-      logger.warn({ filePath }, "Break video file not found on disk");
     }
   } else if (!nowBreakActive && prevBreakActive && prevBreakVideoUrl) {
     // Break ended — clear break video and restart with the original live source
@@ -242,16 +256,16 @@ function buildFFmpegArgs(
 
   // When a break video file is provided it replaces the live source as input 0.
   // Browser camera (__browser__) reads from stdin (pipe:0).
-  // Local camera devices (v4l2/avfoundation) have no audio track; network URLs do.
+  // ALL non-browser camera sources (local v4l2/avfoundation devices AND RTSP/HTTP
+  // cameras) are treated as "no guaranteed audio track".  Using the local-camera
+  // audio path (silence fallback + mic only) prevents the FFmpeg filter graph from
+  // failing with "Stream specifier 0:a matches no streams" on cameras that have no
+  // audio track (which is the majority of IP/RTSP cameras).
   const isBrowserCamera = !breakVideoFile && sourceType === "camera" && inputUrl === "__browser__";
   const isLocalCamera =
     !breakVideoFile &&
     !isBrowserCamera &&
-    sourceType === "camera" &&
-    !inputUrl.startsWith("rtsp://") &&
-    !inputUrl.startsWith("rtsps://") &&
-    !inputUrl.startsWith("http://") &&
-    !inputUrl.startsWith("https://");
+    sourceType === "camera";
 
   const args: string[] = ["-loglevel", "info"];
 
@@ -265,13 +279,15 @@ function buildFFmpegArgs(
       "-i", breakVideoFile,
     );
   } else if (isBrowserCamera) {
-    // ── Browser camera: read WebM stream from stdin (pipe:0) ─────────────────
-    // MediaRecorder on the browser captures video+audio as WebM and sends
-    // binary chunks via WebSocket which the backend writes to FFmpeg stdin.
+    // ── Browser camera: read stream from stdin (pipe:0) ──────────────────────
+    // MediaRecorder sends binary chunks via WebSocket; the backend pipes them to
+    // FFmpeg stdin.  Omit -f so FFmpeg auto-detects the container — this covers
+    // both WebM (Chrome/Android) and MP4 (Safari/iOS) without needing to know
+    // the client's codec in advance.  Give FFmpeg enough probe budget to parse
+    // the container header before it starts decoding.
     args.push(
-      "-analyzeduration", "0",
-      "-probesize", "32",
-      "-f", "webm",
+      "-analyzeduration", "5000000",
+      "-probesize", "500000",
       "-thread_queue_size", "4096",
       "-i", "pipe:0",
     );
@@ -570,6 +586,14 @@ export async function startStream(streamId: string, reuseUrl = false, keepStatus
     }
 
     const { url: inputUrl, sourceType: resolvedType } = await resolveInputUrl(stream, !reuseUrl);
+
+    // Guard: user may have clicked Stop while we were waiting for URL resolution
+    // (TikTok/YouTube extraction can take 20–35 s). If the stream was deleted from
+    // storage in the meantime, abort — otherwise FFmpeg would spawn as an orphan.
+    if (!storage.getStream(streamId)) {
+      sendLog(streamId, "Stream was stopped during URL resolution — aborting.");
+      return;
+    }
 
     if (!bvFile) {
       if (sourceType === "tiktok") {

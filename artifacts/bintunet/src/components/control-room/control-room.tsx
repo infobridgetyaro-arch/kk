@@ -667,6 +667,12 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
       micStreamRef.current = stream;
       const ctx = new AudioContext({ sampleRate: 44100 });
       audioCtxRef.current = ctx;
+      // Some browsers (especially Safari) start an AudioContext in "suspended"
+      // state even when created inside a user-gesture handler.  Resume explicitly
+      // so that onaudioprocess fires and PCM data is actually sent to the server.
+      if (ctx.state === "suspended") {
+        await ctx.resume();
+      }
       const src = ctx.createMediaStreamSource(stream);
       const gain = ctx.createGain();
       gain.gain.value = micVolumeValRef.current / 100;
