@@ -94,13 +94,6 @@ export function updateStreamOverlays(patch: Partial<OverlayState>) {
   });
 }
 
-// ── RTMP output URL with embedded timeout and live options ────────────────────
-// The ?timeout=5000000 (5s in µs) makes FFmpeg fail fast when YouTube's ingest
-// buffers fill during a Control Room scene change, instead of hanging 30-60 s.
-function rtmpOutputUrl(url: string): string {
-  return `${url} timeout=5000000`;
-}
-
 function buildFFmpegArgs(
   stream: StreamConfig,
   inputUrl: string,
@@ -114,67 +107,70 @@ function buildFFmpegArgs(
   const scaleH = isVertical ? 854 : 480;
 
   // ── Bitrate ladder ────────────────────────────────────────────────────────
-  // bufsize = 1× bitrate (was 2×). Halving the buffer means YouTube drains it
-  // 2× faster after a Control Room reset → shorter freeze on reconnect.
   let bitrate = "1200k";
   let maxrate = "1500k";
-  let bufsize = "1200k"; // was 2000k — match bitrate for fast drain
+  let bufsize = "1200k";
 
   if (stream.quality === "best") {
-    bitrate = "1500k";
-    maxrate = "1800k";
-    bufsize = "1500k"; // was 2500k
+    bitrate = "1500k"; maxrate = "1800k"; bufsize = "1500k";
   } else if (stream.quality === "720p") {
-    bitrate = "1200k";
-    maxrate = "1500k";
-    bufsize = "1200k"; // was 2000k
+    bitrate = "1200k"; maxrate = "1500k"; bufsize = "1200k";
   } else {
-    bitrate = "800k";
-    maxrate = "1000k";
-    bufsize = "800k";  // was 1500k
+    bitrate = "800k"; maxrate = "1000k"; bufsize = "800k";
   }
+
+  // Local camera devices (v4l2 / avfoundation / dshow) capture video only;
+  // network cameras (RTSP/HTTP) and HLS sources always carry an audio track.
+  const isLocalCamera =
+    sourceType === "camera" &&
+    !inputUrl.startsWith("rtsp://") &&
+    !inputUrl.startsWith("rtsps://") &&
+    !inputUrl.startsWith("http://") &&
+    !inputUrl.startsWith("https://");
 
   const args: string[] = ["-loglevel", "info"];
 
-  // ── Input 0: source stream ────────────────────────────────────────────────
+  // ── Input 0: live source ─────────────────────────────────────────────────
+  // -thread_queue_size 4096: buffer up to 4096 decoded packets between the
+  // demuxer thread and the decoder thread. At 30 fps that is ~136 s of video.
+  // This absorbs HLS CDN slowdowns (typically < 5 s) without stalling the
+  // encoder and without touching the lavfi fallback inputs below.
+  // -fflags +discardcorrupt: drop corrupt frames instead of dying on them.
   if (sourceType === "camera") {
-    const isNetworkUrl =
-      inputUrl.startsWith("rtsp://") ||
-      inputUrl.startsWith("rtsps://") ||
-      inputUrl.startsWith("http://") ||
-      inputUrl.startsWith("https://");
-
+    const isNetworkUrl = !isLocalCamera;
     if (isNetworkUrl) {
-      // Full reconnect suite for network cameras
       args.push(
         "-reconnect", "1",
         "-reconnect_streamed", "1",
         "-reconnect_on_network_error", "1",
         "-reconnect_delay_max", "5",
-        "-rw_timeout", "10000000",   // 10s read timeout on camera input
+        "-rw_timeout", "10000000",
+        "-thread_queue_size", "4096",
+        "-fflags", "+discardcorrupt",
+        "-i", inputUrl,
       );
-      args.push("-i", inputUrl);
     } else {
       const isWin = process.platform === "win32";
       const isMac = process.platform === "darwin";
       if (isWin) {
-        args.push("-f", "dshow", "-i", `video=${inputUrl}`);
+        args.push("-f", "dshow", "-thread_queue_size", "4096", "-i", `video=${inputUrl}`);
       } else if (isMac) {
-        args.push("-f", "avfoundation", "-framerate", String(fps), "-i", inputUrl);
+        args.push("-f", "avfoundation", "-framerate", String(fps), "-thread_queue_size", "4096", "-i", inputUrl);
       } else {
-        args.push("-f", "v4l2", "-framerate", String(fps), "-i", inputUrl);
+        args.push("-f", "v4l2", "-framerate", String(fps), "-thread_queue_size", "4096", "-i", inputUrl);
       }
     }
   } else if (sourceType === "youtube") {
-    // HLS from yt-dlp: reconnect on segment fetch errors (common during YT Control Room changes)
     args.push(
       "-reconnect", "1",
       "-reconnect_streamed", "1",
       "-reconnect_on_network_error", "1",
       "-reconnect_delay_max", "5",
       "-rw_timeout", "10000000",
+      "-thread_queue_size", "4096",
+      "-fflags", "+discardcorrupt",
+      "-i", inputUrl,
     );
-    args.push("-i", inputUrl);
   } else {
     // TikTok HLS
     args.push(
@@ -183,20 +179,38 @@ function buildFFmpegArgs(
       "-reconnect_on_network_error", "1",
       "-reconnect_delay_max", "5",
       "-rw_timeout", "10000000",
-      "-user_agent",
-      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-      "-referer",
-      "https://www.tiktok.com/",
+      "-user_agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      "-referer", "https://www.tiktok.com/",
+      "-thread_queue_size", "4096",
+      "-fflags", "+discardcorrupt",
+      "-i", inputUrl,
     );
-    args.push("-i", inputUrl);
   }
 
-  // ── Input 1: background gradient raw-RGBA pipe (fd 3) ───────────────────
-  // Raw RGBA = no compression — getImageData() in the renderer takes ~0.3ms
-  // vs 30-80ms for PNG Deflate. The pipe never runs dry, eliminating the
-  // filter_complex block that was causing PTS drift / sub-cuts.
-  // -thread_queue_size 512: FFmpeg pre-buffers 512 frames from this pipe so
-  // irregular Node.js timer delivery never causes an encode stall.
+  // ── Input 1: lavfi black video — the "never-dies" fallback ───────────────
+  // Runs forever at the exact output resolution and frame rate.
+  // When the live source (input 0) drops or goes offline, the overlay filter
+  // (eof_action=pass) switches to this black frame instead of killing FFmpeg.
+  // The RTMP stream on YouTube/Facebook keeps flowing — viewers see black
+  // instead of a buffering spinner or "stream ended" message.
+  args.push(
+    "-f", "lavfi",
+    "-thread_queue_size", "64",
+    "-i", `color=c=black:size=${scaleW}x${scaleH}:rate=${fps}`,
+  );
+
+  // ── Input 2: lavfi silence — audio fallback ───────────────────────────────
+  // Runs forever at 44100 Hz stereo (matches the AAC encoder spec below).
+  // amix blends this with the live source audio; when source audio drops,
+  // amix fades to this silence over dropout_transition seconds.
+  args.push(
+    "-f", "lavfi",
+    "-thread_queue_size", "64",
+    "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
+  );
+
+  // ── Input 3: background gradient raw-RGBA pipe (fd 3) ────────────────────
+  // Raw RGBA from OverlayRenderer.startWritingTo(bgPipe). ~0.3 ms per frame.
   args.push(
     "-f", "rawvideo",
     "-pix_fmt", "rgba",
@@ -206,7 +220,7 @@ function buildFFmpegArgs(
     "-i", "pipe:3",
   );
 
-  // ── Input 2: UI overlay raw-RGBA pipe (fd 4) ─────────────────────────────
+  // ── Input 4: UI overlay raw-RGBA pipe (fd 4) ──────────────────────────────
   args.push(
     "-f", "rawvideo",
     "-pix_fmt", "rgba",
@@ -218,24 +232,58 @@ function buildFFmpegArgs(
 
   args.push(
     "-threads", "2",
-    "-max_muxing_queue_size", "1024",   // prevent packet queue overflow on stalls
-    // NOTE: -avoid_negative_ts make_zero intentionally removed — it injects
-    // a timestamp offset on reconnect that YouTube sees as a discontinuity,
-    // causing a brief freeze. Let FFmpeg pass timestamps through unchanged.
+    "-max_muxing_queue_size", "1024",
   );
 
   // ── Filter graph ──────────────────────────────────────────────────────────
+  //
+  // Video chain:
+  //   [0:v] live source  → scale + letterbox (yuva420p with transparent bars) → [_src]
+  //   [1:v] lavfi black  → always-on base layer                               → [_base]
+  //   [_base][_src] overlay eof_action=pass → when source drops, shows black  → [_vid]
+  //   [3:v] bg gradient  → overlay behind video                               → [_composed]
+  //   [4:v] UI overlay   → chat/news/stats on top                             → [_final]
+  //
+  // Audio chain (branches on source type and mute setting):
+  //   TikTok/YouTube: [2:a] silence + [0:a] source → amix → [_audio]
+  //     normalize=0 keeps source at full volume (silence = 0 amplitude)
+  //     dropout_transition=2 fades source out over 2 s if it drops
+  //   Local camera (no audio track): [2:a] silence only → [_audio]
+  //   Muted: silence at volume=0 → [_audio]
+
+  let audioFilter: string;
+  if (stream.muted) {
+    audioFilter = `[2:a]volume=0,aresample=async=1000[_audio]`;
+  } else if (isLocalCamera) {
+    // Local camera has no audio track — use silence as placeholder
+    audioFilter = `[2:a]aresample=async=1000[_audio]`;
+  } else {
+    // Live source has audio: blend with silence fallback.
+    // normalize=0: silence (0 amplitude) contributes nothing; source plays at
+    // full volume. When source EOF: dropout_transition fades to silence.
+    audioFilter = `[2:a][0:a]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,aresample=async=1000[_audio]`;
+  }
+
   const filterGraph = [
-    `[0:v]scale=${scaleW}:${scaleH}:force_original_aspect_ratio=decrease,format=yuva420p,pad=${scaleW}:${scaleH}:(ow-iw)/2:(oh-ih)/2:color=black@0.0,setsar=1[_vid]`,
-    `[1:v]scale=${scaleW}:${scaleH}[_bg]`,
+    // Scale + letterbox source with transparent bars (yuva420p carries alpha)
+    `[0:v]scale=${scaleW}:${scaleH}:force_original_aspect_ratio=decrease,format=yuva420p,pad=${scaleW}:${scaleH}:(ow-iw)/2:(oh-ih)/2:color=black@0.0,setsar=1[_src]`,
+    // Lavfi black is the eternal base; source overlays on top.
+    // eof_action=pass → when source stream ends, pass lavfi black through.
+    // During normal operation source hides the black completely.
+    `[1:v][_src]overlay=0:0:eof_action=pass[_vid]`,
+    // Background gradient (from renderer pipe:3)
+    `[3:v]scale=${scaleW}:${scaleH}[_bg]`,
     `[_bg][_vid]overlay=0:0:format=auto[_composed]`,
-    `[2:v]scale=${scaleW}:${scaleH}[_ui]`,
+    // UI overlay (from renderer pipe:4)
+    `[4:v]scale=${scaleW}:${scaleH}[_ui]`,
     `[_composed][_ui]overlay=0:0:format=auto,format=yuv420p[_final]`,
+    // Audio fallback
+    audioFilter,
   ].join(";");
 
   args.push("-filter_complex", filterGraph);
   args.push("-map", "[_final]");
-  args.push("-map", "0:a?");
+  args.push("-map", "[_audio]");
 
   args.push(
     "-c:v", "libx264",
@@ -247,29 +295,19 @@ function buildFFmpegArgs(
     "-profile:v", "baseline",
     "-level", "3.0",
     "-pix_fmt", "yuv420p",
-    // ── Keyframe interval: 1 s (was 2 s) ──────────────────────────────────
-    // YouTube needs a keyframe to resync after a Control Room reset.
-    // 1 s GOP cuts the worst-case resync wait in half.
-    "-g", String(fps),         // e.g. 30  (was fps*2 = 60)
-    "-keyint_min", String(fps), // enforce minimum — no accidental long GOPs
-    "-sc_threshold", "0",       // disable scene-change forced keyframes (unpredictable)
+    "-g", String(fps),
+    "-keyint_min", String(fps),
+    "-sc_threshold", "0",
     "-r", String(fps),
     "-flags", "+global_header",
   );
 
+  // Audio codec — no -af needed; aresample is in the filter_complex above
   args.push(
     "-c:a", "aac",
     "-b:a", "96k",
     "-ar", "44100",
     "-ac", "2",
-    "-af",
-    // aresample=async=1000: compensates up to 1000 samples/sec of A/V drift
-    // without hard-resetting the audio clock to 0 (which first_pts=0 did).
-    // first_pts=0 was resetting audio timestamps on any discontinuity, causing
-    // A/V desync that YouTube showed as a freeze while it re-buffered.
-    stream.muted
-      ? "volume=0,aresample=async=1000"
-      : "aresample=async=1000",
   );
 
   // ── RTMP output(s) — always tee for resilience ───────────────────────────
@@ -335,10 +373,11 @@ async function resolveInputUrl(
 // Detects when FFmpeg is running but has stopped encoding frames mid-stream.
 // This catches the case where YouTube Control Room hangs FFmpeg silently —
 // a stall with no exit event and no new frames for STALL_TIMEOUT_MS.
-// 5 s: when an RTMP write blocks the muxer thread, FFmpeg stops emitting
-// progress lines. 5 s catches that faster than the old 15 s did, reducing
-// the visible freeze on YouTube from ~20 s down to ~7 s.
-const STALL_TIMEOUT_MS = 5_000;
+// With thread_queue_size=4096 on the source input and lavfi fallback inputs,
+// genuine encoder stalls are rare. 30 s gives CDN slowdowns time to recover
+// without false-positive restarts. RTMP output failures are detected earlier
+// via the stderr parser ("Ignoring failure for output") independently.
+const STALL_TIMEOUT_MS = 30_000;
 
 function makeStallWatchdog(
   streamId: string,
