@@ -230,6 +230,26 @@ function buildFFmpegArgs(
     "-i", "pipe:4",
   );
 
+  // ── Input 5: microphone (optional) ────────────────────────────────────────
+  const hasMic = !!(stream.micEnabled && stream.micDevice);
+  if (hasMic) {
+    const isWin = process.platform === "win32";
+    const isMac = process.platform === "darwin";
+    if (isWin) {
+      args.push("-f", "dshow", "-thread_queue_size", "256", "-i", `audio=${stream.micDevice}`);
+    } else if (isMac) {
+      args.push("-f", "avfoundation", "-thread_queue_size", "256", "-i", `:${stream.micDevice}`);
+    } else {
+      // Linux — ALSA device (hw:0,0 / plughw:0) or PulseAudio source name / "default"
+      const isAlsa = stream.micDevice.startsWith("hw:") || stream.micDevice.startsWith("plughw:");
+      if (isAlsa) {
+        args.push("-f", "alsa", "-thread_queue_size", "256", "-i", stream.micDevice);
+      } else {
+        args.push("-f", "pulse", "-thread_queue_size", "256", "-i", stream.micDevice);
+      }
+    }
+  }
+
   args.push(
     "-threads", "2",
     "-max_muxing_queue_size", "1024",
@@ -252,11 +272,20 @@ function buildFFmpegArgs(
   //   Muted: silence at volume=0 → [_audio]
 
   let audioFilter: string;
-  if (stream.muted) {
+  if (stream.muted && hasMic) {
+    // Video muted but mic overlay active — operator voice only
+    audioFilter = `[5:a]aresample=async=1000[_audio]`;
+  } else if (stream.muted) {
     audioFilter = `[2:a]volume=0,aresample=async=1000[_audio]`;
+  } else if (isLocalCamera && hasMic) {
+    // Local camera (no audio track) + mic — mix mic with silence fallback
+    audioFilter = `[2:a][5:a]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,aresample=async=1000[_audio]`;
   } else if (isLocalCamera) {
     // Local camera has no audio track — use silence as placeholder
     audioFilter = `[2:a]aresample=async=1000[_audio]`;
+  } else if (hasMic) {
+    // Live source + mic — mix source + mic + silence fallback
+    audioFilter = `[2:a][0:a][5:a]amix=inputs=3:duration=first:dropout_transition=2:normalize=0,aresample=async=1000[_audio]`;
   } else {
     // Live source has audio: blend with silence fallback.
     // normalize=0: silence (0 amplitude) contributes nothing; source plays at
@@ -776,7 +805,7 @@ export function toggleMute(streamId: string, muted: boolean) {
   if (!proc) return;
 
   proc.muted = muted;
-  sendLog(streamId, muted ? "Muting audio — restarting stream..." : "Unmuting audio — restarting stream...");
+  sendLog(streamId, muted ? "Muting audio..." : "Unmuting audio...");
 
   // Fast mute restart: remove from active map first so the exit handler sees no
   // entry and returns early (preventing the stream from being cleaned up / deleted).
@@ -787,21 +816,21 @@ export function toggleMute(streamId: string, muted: boolean) {
   proc.uiRenderer?.stop();
   activeStreams.delete(streamId);
 
-  // Kill the current FFmpeg process
-  try { proc.ffmpegProcess?.kill("SIGTERM"); } catch {}
-  setTimeout(() => { try { proc.ffmpegProcess?.kill("SIGKILL"); } catch {} }, 300);
+  // Kill immediately — YouTube's 3-5s buffer absorbs the brief gap invisibly
+  try { proc.ffmpegProcess?.kill("SIGKILL"); } catch {}
 
-  // Keep status as reconnecting during the brief gap
-  sendStatus(streamId, "reconnecting");
+  // Do NOT change status to "reconnecting" — keep showing "streaming"
+  // so the operator doesn't see a jarring reconnect flash on the dashboard.
+  // The stream is actually down for ~200ms which is hidden by platform buffers.
 
-  // Restart immediately with the cached URL (no 20-35s re-resolution)
+  // Restart with cached URL (no 20-35s re-resolution)
   setTimeout(() => {
     if (!storage.getStream(streamId)) return;
     startStream(streamId, true).catch((e: any) => {
       sendLog(streamId, `Mute restart failed: ${e.message}`);
       sendStatus(streamId, "error");
     });
-  }, 400);
+  }, 200);
 }
 
 export function isStreamActive(streamId: string): boolean {

@@ -3,6 +3,9 @@ import type { Server } from "http";
 import { WebSocketServer } from "ws";
 import session from "express-session";
 import crypto from "crypto";
+import path from "path";
+import fs from "fs";
+import multer from "multer";
 import { storage } from "./storage";
 import { insertStreamSchema } from "./schema";
 import {
@@ -23,6 +26,8 @@ import type { OverlayPosition } from "./overlay-renderer";
 interface BroadcastState {
   newsActive: boolean;
   newsText: string;
+  newsTitle: string;
+  newsBgColor: string;
   newsStyle: string;
   newsAnimation: string;
   newsPosition: OverlayPosition;
@@ -34,6 +39,7 @@ interface BroadcastState {
   breakActive: boolean;
   breakText: string;
   breakStyle: string;
+  breakVideoUrl: string;
   chatStyle: string;
   statsActive: boolean;
   statsPosition: OverlayPosition;
@@ -85,6 +91,8 @@ interface BroadcastState {
 let broadcastState: BroadcastState = {
   newsActive: false,
   newsText: "Welcome to the live stream! Stay tuned for more updates.",
+  newsTitle: "",
+  newsBgColor: "#cc0001",
   newsStyle: "Ticker",
   newsAnimation: "Fade",
   newsPosition: { x: 0, y: 95 },
@@ -96,6 +104,7 @@ let broadcastState: BroadcastState = {
   breakActive: false,
   breakText: "Be right back — taking a short break!",
   breakStyle: "Countdown",
+  breakVideoUrl: "",
   chatStyle: "TV",
   statsActive: true,
   statsPosition: { x: 2, y: 2 },
@@ -136,6 +145,26 @@ let broadcastState: BroadcastState = {
   guestScale: 100,
   subChartScale: 100,
 };
+
+const uploadDir = path.join(process.cwd(), "uploads");
+if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });
+
+const multerStorage = multer.diskStorage({
+  destination: uploadDir,
+  filename: (_req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase();
+    cb(null, `break-${Date.now()}${ext}`);
+  },
+});
+const upload = multer({
+  storage: multerStorage,
+  limits: { fileSize: 500 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const allowed = [".mp4", ".webm", ".mov", ".avi", ".mkv", ".m4v"];
+    const ext = path.extname(file.originalname).toLowerCase();
+    cb(null, allowed.includes(ext));
+  },
+});
 
 declare module "express-session" {
   interface SessionData {
@@ -475,6 +504,8 @@ export async function registerBintunetRoutes(
     updateStreamOverlays({
       newsActive:             broadcastState.newsActive,
       newsText:               broadcastState.newsText,
+      newsTitle:              broadcastState.newsTitle,
+      newsBgColor:            broadcastState.newsBgColor,
       newsStyle:              broadcastState.newsStyle,
       newsAnimation:          broadcastState.newsAnimation,
       newsPosition:           broadcastState.newsPosition,
@@ -519,6 +550,31 @@ export async function registerBintunetRoutes(
       mobileAdPosition:       broadcastState.mobileAdPosition,
     });
     res.json(broadcastState);
+  });
+
+  // ── Break video upload ────────────────────────────────────────────────────
+  app.post(
+    "/api/upload/break-video",
+    requireAuth,
+    upload.single("video"),
+    (req: Request, res: Response): void => {
+      if (!req.file) {
+        res.status(400).json({ message: "No video file provided or unsupported format." });
+        return;
+      }
+      const fileUrl = `/api/uploads/${req.file.filename}`;
+      res.json({ url: fileUrl, filename: req.file.filename, size: req.file.size });
+    }
+  );
+
+  app.get("/api/uploads/:filename", (req: Request, res: Response): void => {
+    const filename = path.basename(String(req.params.filename));
+    const filePath = path.join(uploadDir, filename);
+    if (!fs.existsSync(filePath)) {
+      res.status(404).json({ message: "File not found" });
+      return;
+    }
+    res.sendFile(filePath);
   });
 
   const wss = new WebSocketServer({ server: httpServer, path: "/ws" });

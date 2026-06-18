@@ -192,9 +192,10 @@ export default function Dashboard() {
         const newMsgs = (msg.data as ChatMessage[]).filter((m) => !seenChatIds[id].has(m.id));
         if (newMsgs.length) {
           newMsgs.forEach((m) => seenChatIds[id].add(m.id));
+          // Rolling 30-message window — oldest messages naturally fall off
           setStreamChat((prev) => ({
             ...prev,
-            [id]: [...(prev[id] || []), ...newMsgs].slice(-200),
+            [id]: [...(prev[id] || []), ...newMsgs].slice(-30),
           }));
         }
       }

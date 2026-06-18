@@ -25,6 +25,8 @@ export interface OverlayState {
   // ── News ticker ──────────────────────────────────────────────────────────
   newsActive: boolean;
   newsText: string;
+  newsTitle: string;     // optional header/title (shown in Lower Third, Breaking, etc.)
+  newsBgColor: string;   // background/accent color for news bar (default "#cc0001")
   newsStyle: string;     // "Ticker" | "Breaking" | "Lower Third" | "Spotlight" | "Crawl" | "Pop-up" | "Scroll Banner"
   newsAnimation: string; // "None" | "Fade" | "→" | "←" | "↓" | "↙" | "↗" | "Typewriter" | "Pop-in" | "Letter Fade" | "Bounce" | "Reveal"
   newsPosition: OverlayPosition;
@@ -107,6 +109,8 @@ export function defaultOverlayState(): OverlayState {
   return {
     newsActive: false,
     newsText: "Welcome to the live stream! Stay tuned for more updates.",
+    newsTitle: "",
+    newsBgColor: "#cc0001",
     newsStyle: "Ticker",
     newsAnimation: "Fade",
     newsPosition: { x: 0, y: 95 },
@@ -1401,7 +1405,7 @@ export class OverlayRenderer {
     const y = yBase > 0 ? Math.min(H - bh, yBase) : H - bh;
     ctx.fillStyle = "rgba(0,0,0,0.93)";
     ctx.fillRect(0, y, W, bh);
-    ctx.fillStyle = "#cc0001";
+    ctx.fillStyle = state.newsBgColor || "#cc0001";
     ctx.fillRect(0, y, badgeW, bh);
     ctx.fillStyle = "#fff";
     ctx.font = `bold ${Math.round(bh * 0.32)}px sans-serif`;
@@ -1430,15 +1434,17 @@ export class OverlayRenderer {
     const bh = Math.max(44, Math.round(H * 0.068));
     const y = yBase > 0 ? Math.min(H - bh, yBase) : H - bh;
     const badgeW = Math.round(W * 0.12);
-    ctx.fillStyle = "#cc0001";
+    const bgCol = state.newsBgColor || "#cc0001";
+    ctx.fillStyle = bgCol;
     ctx.fillRect(0, y, W, bh);
     ctx.fillStyle = "#fff";
     ctx.fillRect(10, y + bh * 0.2, badgeW, bh * 0.6);
-    ctx.fillStyle = "#cc0001";
+    ctx.fillStyle = bgCol;
     ctx.font = `bold ${Math.round(bh * 0.3)}px sans-serif`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText("BREAKING", 10 + badgeW / 2, y + bh / 2);
+    const badgeLabel = state.newsTitle ? state.newsTitle.toUpperCase().slice(0, 10) : "BREAKING";
+    ctx.fillText(badgeLabel, 10 + badgeW / 2, y + bh / 2);
     const font = `bold ${Math.round(bh * 0.34)}px sans-serif`;
     ctx.fillStyle = "#fff";
     ctx.textAlign = "left";
@@ -1450,17 +1456,18 @@ export class OverlayRenderer {
     const bh = Math.round(H * 0.09);
     const bw = Math.round(W * (this.isVertical ? 0.85 : 0.58));
     const y = yBase > 0 ? Math.min(H - bh, yBase) : H - bh - Math.round(H * 0.07);
-    ctx.fillStyle = "#cc0001";
+    const bgCol = state.newsBgColor || "#cc0001";
+    ctx.fillStyle = bgCol;
     ctx.fillRect(xBase, y, 5, bh);
     ctx.fillStyle = "rgba(0,0,0,0.9)";
     ctx.fillRect(xBase + 5, y, bw, bh);
     const font = `bold ${Math.round(bh * 0.36)}px sans-serif`;
     ctx.textBaseline = "top";
     this.drawAnimText(state.newsText, xBase + 18, y + bh * 0.12, font, "#fff", state.newsAnimation, this._newsAnimProg);
-    ctx.fillStyle = "#cc0001";
+    ctx.fillStyle = bgCol;
     ctx.font = `bold ${Math.round(bh * 0.24)}px sans-serif`;
     ctx.textAlign = "left";
-    ctx.fillText("BintuNet Live", xBase + 18, y + bh * 0.56);
+    ctx.fillText(state.newsTitle || "BintuNet Live", xBase + 18, y + bh * 0.56);
   }
 
   private drawSpotlight() {

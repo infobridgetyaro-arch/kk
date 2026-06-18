@@ -13,6 +13,8 @@ export type StreamConfig = {
   muted: boolean;
   autoRestart: boolean;
   status: "idle" | "streaming" | "error" | "reconnecting";
+  micDevice: string;
+  micEnabled: boolean;
 };
 
 export type InsertStream = Omit<StreamConfig, "id" | "status">;

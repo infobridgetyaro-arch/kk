@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from "react";
+import React from "react";
 import {
   Newspaper, Megaphone, Coffee, MessageSquare, BarChart2, Users,
   ChevronDown, ChevronUp, Radio, ExternalLink, Play, Square, Image,
@@ -41,6 +42,8 @@ interface OverlayPosition {
 interface BroadcastState {
   newsActive: boolean;
   newsText: string;
+  newsTitle: string;
+  newsBgColor: string;
   newsStyle: string;
   newsAnimation: string;
   newsPosition: OverlayPosition;
@@ -52,6 +55,7 @@ interface BroadcastState {
   breakActive: boolean;
   breakText: string;
   breakStyle: string;
+  breakVideoUrl: string;
   chatStyle: string;
   statsActive: boolean;
   statsPosition: OverlayPosition;
@@ -386,6 +390,124 @@ function SectionDivider({ label }: { label: string }) {
   );
 }
 
+// ── Break Panel (inline component) ──────────────────────────────────────────
+
+function BreakPanel({
+  bs, localUpdate, goLive, cancelGoLive, stopOverlay, countdowns,
+}: {
+  bs: BroadcastState;
+  localUpdate: (p: Partial<BroadcastState>) => void;
+  goLive: (key: string, patch: Partial<BroadcastState>) => void;
+  cancelGoLive: (key: string) => void;
+  stopOverlay: (patch: Partial<BroadcastState>) => void;
+  countdowns: Record<string, number>;
+}) {
+  const [uploading, setUploading] = useState(false);
+  const fileInputRef = React.useRef<HTMLInputElement>(null);
+
+  const handleUpload = async (file: File) => {
+    setUploading(true);
+    try {
+      const fd = new FormData();
+      fd.append("video", file);
+      const res = await fetch("/api/upload/break-video", {
+        method: "POST",
+        credentials: "include",
+        body: fd,
+      });
+      if (!res.ok) throw new Error("Upload failed");
+      const data = await res.json();
+      localUpdate({ breakVideoUrl: data.url });
+    } catch {
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+      <TextInput value={bs.breakText} onChange={(v) => localUpdate({ breakText: v })} placeholder="Break message…" />
+      <div>
+        <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 8, textTransform: "uppercase", letterSpacing: "0.07em" }}>Break Style</div>
+        <StylePills styles={BREAK_STYLES} current={bs.breakStyle} accent="#f59e0b" onSelect={(s) => localUpdate({ breakStyle: s })} />
+      </div>
+
+      <SectionDivider label="Break Video (optional)" />
+      <div style={{ color: "rgba(255,255,255,0.45)", fontSize: 11, lineHeight: 1.5 }}>
+        Play a video during the break on this dashboard preview. Paste a public URL or upload a file (MP4, WebM, MOV — up to 500 MB).
+      </div>
+      <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+        <TextInput
+          value={bs.breakVideoUrl}
+          onChange={(v) => localUpdate({ breakVideoUrl: v })}
+          placeholder="https://… or leave empty for no video"
+        />
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="video/*"
+          style={{ display: "none" }}
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            if (file) handleUpload(file);
+          }}
+        />
+        <button
+          onClick={() => fileInputRef.current?.click()}
+          disabled={uploading}
+          style={{
+            padding: "6px 12px", borderRadius: 8, fontSize: 11, fontWeight: 600, cursor: "pointer",
+            border: "1px solid rgba(245,158,11,0.4)", background: "rgba(245,158,11,0.1)",
+            color: "#fbbf24", whiteSpace: "nowrap", flexShrink: 0, opacity: uploading ? 0.5 : 1,
+          }}
+        >
+          {uploading ? "Uploading…" : "📁 Upload"}
+        </button>
+      </div>
+
+      {bs.breakVideoUrl && (
+        <div style={{ borderRadius: 10, overflow: "hidden", background: "#000", border: "1px solid rgba(245,158,11,0.2)" }}>
+          <video
+            key={bs.breakVideoUrl}
+            src={bs.breakVideoUrl}
+            controls
+            loop
+            style={{ width: "100%", maxHeight: 200, display: "block" }}
+          />
+          <div style={{ display: "flex", justifyContent: "flex-end", padding: "6px 10px" }}>
+            <button
+              onClick={() => localUpdate({ breakVideoUrl: "" })}
+              style={{ fontSize: 10, color: "rgba(255,255,255,0.4)", cursor: "pointer", background: "none", border: "none" }}
+            >
+              ✕ Remove video
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div style={{ padding: "8px 12px", borderRadius: 7, background: "rgba(245,158,11,0.06)", border: "1px solid rgba(245,158,11,0.15)", fontSize: 11, color: "rgba(255,255,255,0.38)", lineHeight: 1.5 }}>
+        Break style and message are staged — tap <strong style={{ color: "#f59e0b" }}>Go Live</strong> to put the stream on break with a 3-second warning.
+      </div>
+      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+        <ToggleButton
+          active={bs.breakActive}
+          accent="#f59e0b"
+          countdownSecs={countdowns["break"]}
+          onCancel={() => cancelGoLive("break")}
+          onActivate={() => goLive("break", {
+            breakActive: true,
+            breakText: bs.breakText,
+            breakStyle: bs.breakStyle,
+            breakVideoUrl: bs.breakVideoUrl,
+          })}
+          onDeactivate={() => stopOverlay({ breakActive: false })}
+        />
+        <LiveBadge label={`${bs.breakStyle} break screen`} active={bs.breakActive} accent="#f59e0b" />
+      </div>
+    </div>
+  );
+}
+
 // ── Main component ──────────────────────────────────────────────────────────
 
 export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomProps) {
@@ -396,11 +518,12 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
   // Local UI state — changes here are NOT pushed to the server until Go Live is tapped
   const [bs, setBs] = useState<BroadcastState>({
     newsActive: false, newsText: "Welcome to the live stream! Stay tuned for more updates.",
+    newsTitle: "", newsBgColor: "#cc0001",
     newsStyle: "Ticker", newsAnimation: "Fade",
     newsPosition: { x: 0, y: 95 },
     adActive: false, adText: "Big Sale — 50% Off Today Only!", adSub: "Use code LIVE at checkout.", adStyle: "Banner",
     adPosition: { x: 0, y: 0 },
-    breakActive: false, breakText: "Be right back — taking a short break!", breakStyle: "Countdown",
+    breakActive: false, breakText: "Be right back — taking a short break!", breakStyle: "Countdown", breakVideoUrl: "",
     chatStyle: "TV",
     statsActive: true, statsPosition: { x: 2, y: 2 },
     subsOverlayActive: false, subsStyle: "HUD", subsPosition: { x: 72, y: 2 }, subsGoal: 1000000,
@@ -831,8 +954,32 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
               <TextInput
                 value={bs.newsText}
                 onChange={(v) => localUpdate({ newsText: v })}
-                placeholder="News headline text…"
+                placeholder="News headline / scrolling text…"
               />
+              <TextInput
+                value={bs.newsTitle}
+                onChange={(v) => localUpdate({ newsTitle: v })}
+                placeholder="Title label (e.g. BREAKING, SPORTS, your channel name)…"
+              />
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", textTransform: "uppercase", letterSpacing: "0.07em", whiteSpace: "nowrap" }}>Accent Color</div>
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <input
+                    type="color"
+                    value={bs.newsBgColor}
+                    onChange={(e) => localUpdate({ newsBgColor: e.target.value })}
+                    style={{ width: 34, height: 28, borderRadius: 6, border: "1px solid rgba(255,255,255,0.12)", cursor: "pointer", background: "none" }}
+                  />
+                  <span style={{ fontSize: 11, fontFamily: "monospace", color: "rgba(255,255,255,0.5)" }}>{bs.newsBgColor}</span>
+                </div>
+                <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+                  {["#cc0001","#0057ff","#00a651","#f59e0b","#7c3aed","#000000"].map((c) => (
+                    <button key={c} onClick={() => localUpdate({ newsBgColor: c })} style={{
+                      width: 18, height: 18, borderRadius: 4, background: c, border: `2px solid ${bs.newsBgColor === c ? "#fff" : "transparent"}`, cursor: "pointer",
+                    }} />
+                  ))}
+                </div>
+              </div>
               <div>
                 <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 8, textTransform: "uppercase", letterSpacing: "0.07em" }}>Style</div>
                 <StylePills styles={NEWS_STYLES} current={bs.newsStyle} accent="#667eea" onSelect={(s) => localUpdate({ newsStyle: s })} />
@@ -891,6 +1038,8 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
                   onActivate={() => goLive("news", {
                     newsActive: true,
                     newsText: bs.newsText,
+                    newsTitle: bs.newsTitle,
+                    newsBgColor: bs.newsBgColor,
                     newsStyle: bs.newsStyle,
                     newsAnimation: bs.newsAnimation,
                     newsPosition: bs.newsPosition,
@@ -1098,31 +1247,14 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
 
           {/* ── BREAK ── */}
           {activeTab === "break" && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              <TextInput value={bs.breakText} onChange={(v) => localUpdate({ breakText: v })} placeholder="Break message…" />
-              <div>
-                <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", marginBottom: 8, textTransform: "uppercase", letterSpacing: "0.07em" }}>Break Style</div>
-                <StylePills styles={BREAK_STYLES} current={bs.breakStyle} accent="#f59e0b" onSelect={(s) => localUpdate({ breakStyle: s })} />
-              </div>
-              <div style={{ padding: "8px 12px", borderRadius: 7, background: "rgba(245,158,11,0.06)", border: "1px solid rgba(245,158,11,0.15)", fontSize: 11, color: "rgba(255,255,255,0.38)", lineHeight: 1.5 }}>
-                Break style and message are staged — tap <strong style={{ color: "#f59e0b" }}>Go Live</strong> to put the stream on break with a 3-second warning.
-              </div>
-              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-                <ToggleButton
-                  active={bs.breakActive}
-                  accent="#f59e0b"
-                  countdownSecs={countdowns["break"]}
-                  onCancel={() => cancelGoLive("break")}
-                  onActivate={() => goLive("break", {
-                    breakActive: true,
-                    breakText: bs.breakText,
-                    breakStyle: bs.breakStyle,
-                  })}
-                  onDeactivate={() => stopOverlay({ breakActive: false })}
-                />
-                <LiveBadge label={`${bs.breakStyle} break screen`} active={bs.breakActive} accent="#f59e0b" />
-              </div>
-            </div>
+            <BreakPanel
+              bs={bs}
+              localUpdate={localUpdate}
+              goLive={goLive}
+              cancelGoLive={cancelGoLive}
+              stopOverlay={stopOverlay}
+              countdowns={countdowns}
+            />
           )}
 
           {/* ── BACKGROUND GRADIENT ── */}

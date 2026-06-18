@@ -12,7 +12,7 @@ import {
   Play, Square, RotateCcw, Trash2, ChevronDown, ChevronUp,
   Volume2, VolumeX, Monitor, Smartphone, Settings2, Terminal,
   Video, Camera, Radio, Info, Wifi, Usb, HelpCircle, Youtube,
-  Link2, Copy, Check, BarChart2,
+  Link2, Copy, Check, BarChart2, Mic,
 } from "lucide-react";
 import { SiTiktok } from "react-icons/si";
 import type { StreamConfig } from "@/types/schema";
@@ -497,10 +497,10 @@ export function StreamCard({
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="mobile">
-                        <span className="flex items-center gap-2"><Smartphone className="w-3 h-3" /> Mobile</span>
+                        <span className="flex items-center gap-2"><Smartphone className="w-3 h-3" /> Mobile <span className="text-muted-foreground text-xs">480×854</span></span>
                       </SelectItem>
                       <SelectItem value="desktop">
-                        <span className="flex items-center gap-2"><Monitor className="w-3 h-3" /> Desktop</span>
+                        <span className="flex items-center gap-2"><Monitor className="w-3 h-3" /> Desktop <span className="text-muted-foreground text-xs">854×480</span></span>
                       </SelectItem>
                     </SelectContent>
                   </Select>
@@ -553,6 +553,39 @@ export function StreamCard({
                     <span className="text-xs text-muted-foreground">{stream.autoRestart ? "On" : "Off"}</span>
                   </div>
                 </div>
+              </div>
+
+              {/* Mic input */}
+              <div className="space-y-2 border-t pt-3">
+                <div className="flex items-center justify-between">
+                  <Label className="text-sm flex items-center gap-1.5">
+                    <Mic className="w-3.5 h-3.5 text-orange-500" /> Mic Input
+                    <span className="text-muted-foreground font-normal text-xs">(speak over muted video)</span>
+                  </Label>
+                  <div className="flex items-center gap-2">
+                    <Switch
+                      checked={!!stream.micEnabled}
+                      onCheckedChange={(v) => onUpdate(stream.id, { micEnabled: v })}
+                      disabled={isActive}
+                      data-testid={`switch-mic-${stream.id}`}
+                    />
+                    <span className="text-xs text-muted-foreground">{stream.micEnabled ? "On" : "Off"}</span>
+                  </div>
+                </div>
+                {stream.micEnabled && (
+                  <Input
+                    placeholder="Mic device (e.g. hw:1,0 / default / /dev/dsp)"
+                    value={stream.micDevice ?? ""}
+                    onChange={(e) => onUpdate(stream.id, { micDevice: e.target.value })}
+                    disabled={isActive}
+                    data-testid={`input-mic-${stream.id}`}
+                  />
+                )}
+                {stream.micEnabled && (
+                  <p className="text-xs text-muted-foreground">
+                    Linux: <code className="bg-muted px-1 rounded">arecord -l</code> to list devices. Use <code className="bg-muted px-1 rounded">hw:1,0</code> or <code className="bg-muted px-1 rounded">default</code>.
+                  </p>
+                )}
               </div>
             </CollapsibleContent>
           </Collapsible>

@@ -36,6 +36,8 @@ export class MemStorage implements IStorage {
       fps: data.fps || "30",
       muted: data.muted ?? false,
       autoRestart: data.autoRestart ?? false,
+      micEnabled: data.micEnabled ?? false,
+      micDevice: data.micDevice || "",
       status: "idle",
     };
     this.streams.set(id, stream);

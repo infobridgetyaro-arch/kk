@@ -15,6 +15,8 @@ export const streamConfigSchema = z.object({
   muted: z.boolean().default(false),
   autoRestart: z.boolean().default(false),
   status: z.enum(["idle", "streaming", "error", "reconnecting"]).default("idle"),
+  micDevice: z.string().default(""),
+  micEnabled: z.boolean().default(false),
 });
 
 export const insertStreamSchema = streamConfigSchema.omit({ id: true, status: true });
