@@ -469,13 +469,34 @@ function BreakPanel({
 
       {bs.breakVideoUrl && (
         <div style={{ borderRadius: 10, overflow: "hidden", background: "#000", border: "1px solid rgba(245,158,11,0.2)" }}>
-          <video
-            key={bs.breakVideoUrl}
-            src={bs.breakVideoUrl}
-            controls
-            loop
-            style={{ width: "100%", maxHeight: 200, display: "block" }}
-          />
+          {/youtube\.com|youtu\.be/.test(bs.breakVideoUrl) ? (() => {
+            const ytMatch = bs.breakVideoUrl.match(/(?:v=|youtu\.be\/|\/shorts\/|\/embed\/)([a-zA-Z0-9_-]{11})/);
+            const embedId = ytMatch?.[1];
+            if (embedId) {
+              return (
+                <iframe
+                  key={bs.breakVideoUrl}
+                  src={`https://www.youtube.com/embed/${embedId}?autoplay=0&controls=1`}
+                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                  allowFullScreen
+                  style={{ width: "100%", height: 200, border: "none", display: "block" }}
+                />
+              );
+            }
+            return (
+              <div style={{ padding: 16, color: "rgba(255,255,255,0.5)", fontSize: 11, textAlign: "center" }}>
+                YouTube link saved — will be extracted via yt-dlp when break goes live.
+              </div>
+            );
+          })() : (
+            <video
+              key={bs.breakVideoUrl}
+              src={bs.breakVideoUrl}
+              controls
+              loop
+              style={{ width: "100%", maxHeight: 200, display: "block" }}
+            />
+          )}
           <div style={{ display: "flex", justifyContent: "flex-end", padding: "6px 10px" }}>
             <button
               onClick={() => localUpdate({ breakVideoUrl: "" })}

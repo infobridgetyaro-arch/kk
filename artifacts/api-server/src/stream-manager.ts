@@ -193,6 +193,10 @@ function sendStatus(streamId: string, status: string) {
   broadcast({ type: "status", streamId, data: status });
 }
 
+function isYouTubeUrl(url: string): boolean {
+  return /youtube\.com|youtu\.be/.test(url);
+}
+
 export function updateStreamOverlays(patch: Partial<OverlayState>) {
   const prevBreakActive = currentOverlayState.breakActive;
   const prevBreakVideoUrl = currentOverlayState.breakVideoUrl ?? "";
@@ -207,29 +211,49 @@ export function updateStreamOverlays(patch: Partial<OverlayState>) {
     // Break just activated (or video URL was added while break was already active).
     // Supports both uploaded local files (/api/uploads/…) and public HTTP/HTTPS URLs.
     const isRemoteUrl = nowBreakVideoUrl.startsWith("http://") || nowBreakVideoUrl.startsWith("https://");
-    let breakSrc: string | null = null;
 
-    if (isRemoteUrl) {
+    if (isRemoteUrl && isYouTubeUrl(nowBreakVideoUrl)) {
+      // YouTube URLs can't be played directly by FFmpeg — extract the real stream URL via yt-dlp
+      logger.info({ url: nowBreakVideoUrl }, "Break video is YouTube — extracting direct URL via yt-dlp");
+      const streamIds = [...activeStreams.keys()];
+      getYouTubeStreamUrl(nowBreakVideoUrl)
+        .then((directUrl) => {
+          logger.info({ directUrl }, "YouTube break video URL resolved");
+          streamIds.forEach((streamId) => {
+            if (activeStreams.has(streamId)) {
+              breakVideoFiles.set(streamId, directUrl);
+              hardKillAndRestart(streamId, 300);
+            }
+          });
+        })
+        .catch((err) => {
+          logger.error({ err: err.message }, "Failed to extract YouTube break video URL");
+          streamIds.forEach((streamId) => {
+            sendLog(streamId, `Break video error: ${err.message}`);
+          });
+        });
+    } else if (isRemoteUrl) {
       // FFmpeg can stream from HTTP/HTTPS directly — no local file needed.
-      breakSrc = nowBreakVideoUrl;
+      const breakSrc = nowBreakVideoUrl;
       logger.info({ url: nowBreakVideoUrl }, "Break video activated with remote URL");
+      const streamIds = [...activeStreams.keys()];
+      streamIds.forEach((streamId) => {
+        breakVideoFiles.set(streamId, breakSrc);
+        hardKillAndRestart(streamId, 300);
+      });
     } else {
       const filename = path.basename(nowBreakVideoUrl.replace(/^\/api\/uploads\//, ""));
       const filePath = path.join(process.cwd(), "uploads", filename);
       if (fs.existsSync(filePath)) {
-        breakSrc = filePath;
         logger.info({ filePath }, "Break video activated — restarting active streams");
+        const streamIds = [...activeStreams.keys()];
+        streamIds.forEach((streamId) => {
+          breakVideoFiles.set(streamId, filePath);
+          hardKillAndRestart(streamId, 300);
+        });
       } else {
         logger.warn({ filePath }, "Break video file not found on disk");
       }
-    }
-
-    if (breakSrc) {
-      const streamIds = [...activeStreams.keys()];
-      streamIds.forEach((streamId) => {
-        breakVideoFiles.set(streamId, breakSrc!);
-        hardKillAndRestart(streamId, 300);
-      });
     }
   } else if (!nowBreakActive && prevBreakActive && prevBreakVideoUrl) {
     // Break ended — clear break video and restart with the original live source
@@ -964,10 +988,10 @@ export function toggleMute(streamId: string, muted: boolean) {
     sendLog(streamId, muted ? "Audio muted (takes effect on next start)" : "Audio unmuted (takes effect on next start)");
     return;
   }
-  sendLog(streamId, muted ? "Muting audio (seamless restart)..." : "Unmuting audio (seamless restart)...");
-  // keepStatus=true keeps the UI at "streaming"; ~100 ms RTMP gap is hidden by
-  // platform playback buffers so viewers see no interruption.
-  hardKillAndRestart(streamId, 100, false /* reuseUrl */, true /* keepStatus */);
+  sendLog(streamId, muted ? "Muting audio — restarting stream..." : "Unmuting audio — restarting stream...");
+  // Use keepStatus=false so the UI correctly shows "reconnecting" during the restart.
+  // 600 ms gives FFmpeg time to die and the RTMP server time to reset the connection.
+  hardKillAndRestart(streamId, 600, false /* forceNewUrl */, false /* keepStatus */);
 }
 
 export function isStreamActive(streamId: string): boolean {
