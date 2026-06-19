@@ -265,7 +265,7 @@ export function StreamCard({
   isStarting = false,
 }: StreamCardProps) {
   const [settingsOpen, setSettingsOpen] = useState(true);
-  const [logsOpen, setLogsOpen] = useState(true);
+  const [logsOpen, setLogsOpen] = useState(false);
   const [showStats, setShowStats] = useState(false);
   const logEndRef = useRef<HTMLDivElement>(null);
   const isActive = stream.status === "streaming" || stream.status === "reconnecting";

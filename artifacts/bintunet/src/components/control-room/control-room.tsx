@@ -122,7 +122,7 @@ const TABS: { id: Tab; label: string; icon: React.ReactNode; accent: string }[] 
 const NEWS_STYLES       = ["Ticker", "Breaking", "Lower Third", "Spotlight", "Crawl", "Pop-up", "Scroll Banner"] as const;
 const NEWS_ANIMATIONS   = ["None", "Fade", "→", "←", "↓", "↙", "↗", "Typewriter", "Pop-in", "Letter Fade", "Bounce", "Reveal"] as const;
 const AD_STYLES         = ["Banner", "Card", "Corner Pop", "Fullscreen", "Strip"] as const;
-const BREAK_STYLES      = ["Countdown", "Wave", "Glass", "Neon", "Minimal"] as const;
+const BREAK_STYLES      = ["Video Play", "Countdown", "Wave", "Glass", "Neon", "Minimal"] as const;
 const CHAT_STYLES       = ["TV", "Bubble", "Neon", "Glass", "Compact", "Toast"] as const;
 const SUB_STYLES        = ["HUD", "Minimal", "Animated", "Card", "Goal"] as const;
 const CHAT_BURN_STYLES  = ["Bubble", "Float", "Sidebar", "Highlight", "Ticker"] as const;
@@ -487,8 +487,13 @@ function BreakPanel({
         </div>
       )}
 
+      {bs.breakStyle === "Video Play" && (
+        <div style={{ padding: "8px 12px", borderRadius: 7, background: "rgba(245,158,11,0.10)", border: "1px solid rgba(245,158,11,0.30)", fontSize: 11, color: "#fcd34d", lineHeight: 1.5 }}>
+          <strong>Video Play</strong> — the break video fills the screen with no overlay text. Paste a URL or upload a video above before going live.
+        </div>
+      )}
       <div style={{ padding: "8px 12px", borderRadius: 7, background: "rgba(245,158,11,0.06)", border: "1px solid rgba(245,158,11,0.15)", fontSize: 11, color: "rgba(255,255,255,0.38)", lineHeight: 1.5 }}>
-        Break style and message are staged — tap <strong style={{ color: "#f59e0b" }}>Go Live</strong> to put the stream on break with a 3-second warning.
+        Break style and message are staged — tap <strong style={{ color: "#f59e0b" }}>Go Live</strong> to put the stream on break with a 3-second warning.{bs.breakVideoUrl ? " Video breaks switch the source (~300 ms)." : " Text-only breaks apply without interrupting the stream."}
       </div>
       <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
         <ToggleButton

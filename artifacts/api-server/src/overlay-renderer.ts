@@ -1646,7 +1646,8 @@ export class OverlayRenderer {
 
   private drawBreak(t: number) {
     switch (this.state.breakStyle) {
-      case "Video":   return; // fully transparent — break video shows through
+      case "Video":
+      case "Video Play": return; // fully transparent — break video shows through
       case "Neon":    return this.drawNeonBreak(t);
       case "Glass":   return this.drawGlassBreak(t);
       case "Wave":    return this.drawWaveBreak(t);
