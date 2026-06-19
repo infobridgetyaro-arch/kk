@@ -21,6 +21,8 @@ export async function getYouTubeStreamUrl(input: string): Promise<string> {
       "--no-warnings",
       "--no-check-certificate",
       "--socket-timeout", "15",
+      "--extractor-args", "youtube:player_client=android,ios,web",
+      "--add-header", "Accept-Language:en-US,en;q=0.9",
       url,
     ]);
 

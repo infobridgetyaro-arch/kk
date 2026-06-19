@@ -607,7 +607,26 @@ export async function registerBintunetRoutes(
     res.sendFile(filePath);
   });
 
-  const wss = new WebSocketServer({ server: httpServer, path: "/ws" });
+  // Use noServer:true for all WebSocket servers and route upgrades manually.
+  // If multiple WebSocketServer instances share the same httpServer via the
+  // `server` option, the ws library calls abortHandshake() when a path
+  // doesn't match — destroying the socket before the correct server handles it.
+  const wss    = new WebSocketServer({ noServer: true });
+  const micWss = new WebSocketServer({ noServer: true });
+  const camWss = new WebSocketServer({ noServer: true });
+
+  httpServer.on("upgrade", (req, socket, head) => {
+    const url = req.url ?? "";
+    const pathname = url.split("?")[0];
+    const route = (target: typeof wss) => {
+      target.handleUpgrade(req, socket, head, (ws) => target.emit("connection", ws, req));
+    };
+    if (pathname === "/ws")      return route(wss);
+    if (pathname === "/ws-mic")  return route(micWss);
+    if (pathname === "/ws-cam")  return route(camWss);
+    socket.destroy();
+  });
+
   wss.on("connection", (ws) => {
     addWSClient(ws);
     if (ws.readyState === ws.OPEN) {
@@ -623,7 +642,6 @@ export async function registerBintunetRoutes(
   });
 
   // ── /ws-mic — browser microphone → FFmpeg pipe:5 (PCM16 mono 44100 Hz) ──
-  const micWss = new WebSocketServer({ server: httpServer, path: "/ws-mic" });
   micWss.on("connection", (ws) => {
     ws.on("message", (data, isBinary) => {
       if (isBinary) {
@@ -633,7 +651,6 @@ export async function registerBintunetRoutes(
   });
 
   // ── /ws-cam — browser camera WebM → FFmpeg stdin (pipe:0) ─────────────
-  const camWss = new WebSocketServer({ server: httpServer, path: "/ws-cam" });
   camWss.on("connection", (ws) => {
     let camStreamId: string | null = null;
     let authenticated = false;
