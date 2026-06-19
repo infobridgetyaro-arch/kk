@@ -208,6 +208,7 @@ export default function Dashboard() {
         setStreamLogs((prev) => { const n = { ...prev }; delete n[id]; return n; });
         setStreamStats((prev) => { const n = { ...prev }; delete n[id]; return n; });
         setStreamChat((prev) => { const n = { ...prev }; delete n[id]; return n; });
+        delete seenChatIds[id];
       }
     });
     // Camera stream went live — show a toast with the phone link
@@ -271,8 +272,14 @@ export default function Dashboard() {
   const stopStream = async (id: string) => {
     try {
       await apiRequest("POST", `/api/streams/${id}/stop`);
+      // Clean up all local state immediately — the WebSocket "deleted" event will
+      // also arrive shortly and do the same thing (all idempotent).
       setStreams((prev) => prev.filter((s) => s.id !== id));
-      toast({ title: "Stream stopped and removed" });
+      setStreamLogs((prev) => { const n = { ...prev }; delete n[id]; return n; });
+      setStreamStats((prev) => { const n = { ...prev }; delete n[id]; return n; });
+      setStreamChat((prev) => { const n = { ...prev }; delete n[id]; return n; });
+      delete seenChatIds[id];
+      toast({ title: "Stream stopped", description: "All stream data cleared." });
     } catch (e: any) {
       toast({ title: "Error stopping stream", description: e.message, variant: "destructive" });
     }
@@ -295,6 +302,7 @@ export default function Dashboard() {
       setStreamLogs((prev) => { const n = { ...prev }; delete n[id]; return n; });
       setStreamStats((prev) => { const n = { ...prev }; delete n[id]; return n; });
       setStreamChat((prev) => { const n = { ...prev }; delete n[id]; return n; });
+      delete seenChatIds[id];
       toast({ title: "Stream removed" });
     } catch (e: any) {
       toast({ title: "Error", description: e.message, variant: "destructive" });

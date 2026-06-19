@@ -15,6 +15,7 @@ import {
   toggleMute,
   addWSClient,
   broadcastGlobal,
+  broadcastStream,
   updateStreamOverlays,
   setCameraLink,
   clearCameraLink,
@@ -297,14 +298,16 @@ export async function registerBintunetRoutes(
     "/api/streams/:id",
     requireAuth,
     (req: Request, res: Response): void => {
-      try {
-        stopStream(String(req.params.id));
-      } catch {}
-      const deleted = storage.deleteStream(String(req.params.id));
+      const id = String(req.params.id);
+      // stopStream removes from activeStreams; safe to call even if not running.
+      try { stopStream(id); } catch {}
+      const deleted = storage.deleteStream(id);
       if (!deleted) {
         res.status(404).json({ message: "Stream not found" });
         return;
       }
+      // Notify all frontends to remove the card and purge local data.
+      broadcastStream(id, "deleted", {});
       res.json({ success: true });
     }
   );
@@ -327,8 +330,14 @@ export async function registerBintunetRoutes(
     requireAuth,
     (req: Request, res: Response): void => {
       try {
-        stopStream(String(req.params.id));
-        storage.deleteStream(String(req.params.id));
+        const id = String(req.params.id);
+        // stopStream now deletes from activeStreams immediately, so handleProcessExit
+        // won't fire and won't double-broadcast "deleted" when FFmpeg finally exits.
+        stopStream(id);
+        storage.deleteStream(id);
+        // Notify all connected frontends to clean up stream state right away
+        // (logs, stats, chat) — don't wait for FFmpeg to fully exit.
+        broadcastStream(id, "deleted", {});
         res.json({ success: true });
       } catch (e: any) {
         res.status(400).json({ message: e.message });

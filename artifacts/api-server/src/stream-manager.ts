@@ -838,9 +838,12 @@ export async function startStream(streamId: string, reuseUrl = false, keepStatus
 }
 
 // ── Immediate hard-kill + fast restart ───────────────────────────────────────
-// forceNewUrl=true forces fresh URL resolution (use when ending a break video
-// so TikTok/YouTube live URLs are re-fetched rather than re-using expired cache).
-function hardKillAndRestart(streamId: string, delayMs: number, forceNewUrl = false) {
+// forceNewUrl=true  — bypass the URL cache (use when ending a break video so
+//                     TikTok/YouTube live URLs are re-fetched).
+// keepStatus=true   — do NOT emit "reconnecting"; UI stays as "streaming"
+//                     (used for seamless mute/unmute where the gap is ~100 ms
+//                      and is invisible to the viewer behind platform buffers).
+function hardKillAndRestart(streamId: string, delayMs: number, forceNewUrl = false, keepStatus = false) {
   const proc = activeStreams.get(streamId);
   if (!proc) return;
 
@@ -849,11 +852,11 @@ function hardKillAndRestart(streamId: string, delayMs: number, forceNewUrl = fal
 
   try { proc.ffmpegProcess?.kill("SIGKILL"); } catch {}
   activeStreams.delete(streamId);
-  sendStatus(streamId, "reconnecting");
+  if (!keepStatus) sendStatus(streamId, "reconnecting");
 
   setTimeout(() => {
     if (storage.getStream(streamId)) {
-      startStream(streamId, !forceNewUrl /* reuseUrl */).catch((e: any) => {
+      startStream(streamId, !forceNewUrl /* reuseUrl */, keepStatus).catch((e: any) => {
         sendLog(streamId, `Fast-restart failed: ${e.message}`);
         sendStatus(streamId, "error");
       });
@@ -897,6 +900,9 @@ export function stopStream(streamId: string) {
   proc.autoRestart = false;
   clearCameraLink(streamId);
   cleanupStreamProc(streamId, proc);
+  // Remove from activeStreams NOW so handleProcessExit doesn't fire when FFmpeg
+  // finally exits — we don't want it to re-broadcast "deleted" or try to auto-restart.
+  activeStreams.delete(streamId);
 
   // Don't send 'q' to FFmpeg stdin when it's used for browser camera video data
   if (proc.inputUrl !== "__browser__") {
@@ -923,38 +929,26 @@ export function stopStream(streamId: string) {
 }
 
 export function restartStream(streamId: string) {
-  sendLog(streamId, "Restarting stream...");
-  sendStatus(streamId, "reconnecting");
-  stopStream(streamId);
-  setTimeout(() => {
-    startStream(streamId, true /* reuseUrl */).catch((e: any) => {
-      sendLog(streamId, `Restart failed: ${e.message}`);
-      sendStatus(streamId, "error");
-    });
-  }, 1000);
+  sendLog(streamId, "Restarting stream (manual)...");
+  // hardKillAndRestart handles: cleanup → SIGKILL → "reconnecting" status →
+  // delayed startStream with cached URL.  This avoids the old stopStream() path
+  // which left the proc in activeStreams, causing handleProcessExit to delete
+  // the stream from storage before startStream could run again.
+  hardKillAndRestart(streamId, 800, false);
 }
 
 export function toggleMute(streamId: string, muted: boolean) {
   storage.updateStream(streamId, { muted });
   const proc = activeStreams.get(streamId);
-  if (!proc) return;
-
-  proc.muted = muted;
-  sendLog(streamId, muted ? "Muting audio..." : "Unmuting audio...");
-
-  proc.autoRestart = false;
-  cleanupStreamProc(streamId, proc);
-  activeStreams.delete(streamId);
-
-  try { proc.ffmpegProcess?.kill("SIGKILL"); } catch {}
-
-  setTimeout(() => {
-    if (!storage.getStream(streamId)) return;
-    startStream(streamId, true /* reuseUrl */, true /* keepStatus */).catch((e: any) => {
-      sendLog(streamId, `Mute restart failed: ${e.message}`);
-      sendStatus(streamId, "error");
-    });
-  }, 200);
+  if (!proc?.ffmpegProcess) {
+    // Stream not running — mute state saved; takes effect on next start
+    sendLog(streamId, muted ? "Audio muted (takes effect on next start)" : "Audio unmuted (takes effect on next start)");
+    return;
+  }
+  sendLog(streamId, muted ? "Muting audio (seamless restart)..." : "Unmuting audio (seamless restart)...");
+  // keepStatus=true keeps the UI at "streaming"; ~100 ms RTMP gap is hidden by
+  // platform playback buffers so viewers see no interruption.
+  hardKillAndRestart(streamId, 100, false /* reuseUrl */, true /* keepStatus */);
 }
 
 export function isStreamActive(streamId: string): boolean {
