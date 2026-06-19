@@ -143,6 +143,7 @@ export default function Dashboard() {
   const [streamStats, setStreamStats] = useState<Record<string, StreamStats>>({});
   const [streamChat, setStreamChat] = useState<Record<string, ChatMessage[]>>({});
   const [showInvite, setShowInvite] = useState(false);
+  const [startingStreams, setStartingStreams] = useState<Set<string>>(new Set());
   const seenChatIds = useState<Record<string, Set<string>>>(() => ({}))[0];
 
   const fetchStreams = useCallback(async () => {
@@ -260,12 +261,15 @@ export default function Dashboard() {
   };
 
   const startStream = async (id: string) => {
+    setStartingStreams((prev) => new Set(prev).add(id));
     try {
       await apiRequest("POST", `/api/streams/${id}/start`);
       setStreams((prev) => prev.map((s) => (s.id === id ? { ...s, status: "streaming" } : s)));
       toast({ title: "Stream started" });
     } catch (e: any) {
       toast({ title: "Error starting stream", description: e.message, variant: "destructive" });
+    } finally {
+      setStartingStreams((prev) => { const s = new Set(prev); s.delete(id); return s; });
     }
   };
 
@@ -445,6 +449,7 @@ export default function Dashboard() {
                 onDelete={deleteStream}
                 onUpdate={updateStream}
                 onToggleMute={toggleMute}
+                isStarting={startingStreams.has(stream.id)}
                 index={i}
               />
             ))}

@@ -651,6 +651,7 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
 
   // ── Mic WebSocket + Web Audio pipeline ──────────────────────────────────
   const [micActive, setMicActive] = useState(false);
+  const [micConnecting, setMicConnecting] = useState(false);
   const [micVolumeDisplay, setMicVolumeDisplay] = useState(100);
   const [micError, setMicError] = useState<string | null>(null);
   const micWsRef = useRef<WebSocket | null>(null);
@@ -662,8 +663,19 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
 
   const startMic = useCallback(async () => {
     setMicError(null);
+    setMicConnecting(true);
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      } catch (e: any) {
+        const msg = e?.name === "NotAllowedError" || e?.name === "PermissionDeniedError"
+          ? "Microphone permission denied. Allow mic access in your browser settings and try again."
+          : `Could not access mic: ${e?.message || e}`;
+        setMicError(msg);
+        setMicConnecting(false);
+        return;
+      }
       micStreamRef.current = stream;
       const ctx = new AudioContext({ sampleRate: 44100 });
       audioCtxRef.current = ctx;
@@ -682,9 +694,13 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
       const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
       const ws = new WebSocket(`${proto}//${window.location.host}/ws-mic`);
       micWsRef.current = ws;
-      ws.onopen = () => setMicActive(true);
-      ws.onclose = () => setMicActive(false);
-      ws.onerror = () => setMicActive(false);
+      ws.onopen = () => { setMicActive(true); setMicConnecting(false); };
+      ws.onclose = () => { setMicActive(false); setMicConnecting(false); };
+      ws.onerror = () => {
+        setMicActive(false);
+        setMicConnecting(false);
+        setMicError("WebSocket connection to /ws-mic failed. Check that the API server is running.");
+      };
       processor.onaudioprocess = (e) => {
         if (!ws || ws.readyState !== WebSocket.OPEN) return;
         const input = e.inputBuffer.getChannelData(0);
@@ -699,7 +715,8 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
       gain.connect(processor);
       processor.connect(ctx.destination);
     } catch (e: any) {
-      setMicError(`Mic access denied: ${e.message}`);
+      setMicError(`Mic error: ${e?.message || e}`);
+      setMicConnecting(false);
     }
   }, []);
 
@@ -1505,17 +1522,20 @@ export function ControlRoom({ streams, streamStats, streamChat }: ControlRoomPro
               {/* Mic toggle */}
               <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                 <button
-                  onClick={micActive ? stopMic : startMic}
+                  onClick={micActive ? stopMic : (micConnecting ? undefined : startMic)}
+                  disabled={micConnecting}
                   style={{
                     display: "flex", alignItems: "center", gap: 8,
-                    padding: "8px 18px", borderRadius: 10, fontSize: 12, fontWeight: 700, cursor: "pointer",
-                    border: `1px solid ${micActive ? "#10b981" : "rgba(255,255,255,0.15)"}`,
-                    background: micActive ? "rgba(16,185,129,0.15)" : "rgba(255,255,255,0.05)",
-                    color: micActive ? "#6ee7b7" : "rgba(255,255,255,0.55)",
+                    padding: "8px 18px", borderRadius: 10, fontSize: 12, fontWeight: 700,
+                    cursor: micConnecting ? "wait" : "pointer",
+                    border: `1px solid ${micActive ? "#10b981" : micConnecting ? "#f59e0b" : "rgba(255,255,255,0.15)"}`,
+                    background: micActive ? "rgba(16,185,129,0.15)" : micConnecting ? "rgba(245,158,11,0.12)" : "rgba(255,255,255,0.05)",
+                    color: micActive ? "#6ee7b7" : micConnecting ? "#fcd34d" : "rgba(255,255,255,0.55)",
                     transition: "all 0.2s ease",
+                    opacity: micConnecting ? 0.8 : 1,
                   }}
                 >
-                  {micActive ? <><Mic size={13} /> Mic Active</> : <><MicOff size={13} /> Enable Mic</>}
+                  {micActive ? <><Mic size={13} /> Mic Active</> : micConnecting ? <>Connecting…</> : <><MicOff size={13} /> Enable Mic</>}
                 </button>
                 {micActive && (
                   <div style={{ display: "flex", alignItems: "center", gap: 5, padding: "4px 10px", borderRadius: 999, background: "rgba(16,185,129,0.12)", border: "1px solid rgba(16,185,129,0.25)" }}>

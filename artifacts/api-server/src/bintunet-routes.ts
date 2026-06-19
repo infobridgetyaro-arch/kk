@@ -23,6 +23,7 @@ import {
   updateStreamVolume,
   writeToBrowserCamera,
   browserCameraStreams,
+  getStreamLogBuffers,
 } from "./stream-manager";
 import { getTikTokStreamUrl } from "./tiktok-extractor";
 import { startLiveCountPolling, stopLiveCountPolling, getLiveChatId, fetchLiveChat } from "./youtube-counter";
@@ -609,9 +610,15 @@ export async function registerBintunetRoutes(
   const wss = new WebSocketServer({ server: httpServer, path: "/ws" });
   wss.on("connection", (ws) => {
     addWSClient(ws);
-    // Send current broadcast state to new connections so stage page syncs instantly
     if (ws.readyState === ws.OPEN) {
+      // Send current broadcast state so stage page syncs instantly
       ws.send(JSON.stringify({ type: "broadcast", streamId: null, data: broadcastState }));
+      // Replay buffered logs for all active streams so a page-refresh doesn't lose history
+      for (const [streamId, lines] of getStreamLogBuffers()) {
+        for (const data of lines) {
+          ws.send(JSON.stringify({ type: "log", streamId, data }));
+        }
+      }
     }
   });
 

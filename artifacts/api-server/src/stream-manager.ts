@@ -166,6 +166,9 @@ function broadcast(msg: { type: string; streamId: string; data: any }) {
   });
 }
 
+const streamLogBuffers = new Map<string, string[]>();
+const LOG_BUFFER_SIZE = 50;
+
 function sendLog(streamId: string, line: string) {
   const timestamp = new Date().toLocaleTimeString("en-US", {
     hour: "2-digit",
@@ -173,7 +176,16 @@ function sendLog(streamId: string, line: string) {
     second: "2-digit",
     hour12: false,
   });
-  broadcast({ type: "log", streamId, data: `[${timestamp}] ${line}` });
+  const data = `[${timestamp}] ${line}`;
+  if (!streamLogBuffers.has(streamId)) streamLogBuffers.set(streamId, []);
+  const buf = streamLogBuffers.get(streamId)!;
+  buf.push(data);
+  if (buf.length > LOG_BUFFER_SIZE) buf.shift();
+  broadcast({ type: "log", streamId, data });
+}
+
+export function getStreamLogBuffers(): Map<string, string[]> {
+  return streamLogBuffers;
 }
 
 function sendStatus(streamId: string, status: string) {
@@ -437,8 +449,14 @@ function buildFFmpegArgs(
     ].join(";");
   }
 
+  // Break video: fill/crop so tall portrait clips span full width.
+  // Live sources: letterbox so no content is cropped.
+  const videoSrcFilter = breakVideoFile
+    ? `[0:v]scale=${scaleW}:${scaleH}:force_original_aspect_ratio=increase,crop=${scaleW}:${scaleH},format=yuva420p,setsar=1[_src]`
+    : `[0:v]scale=${scaleW}:${scaleH}:force_original_aspect_ratio=decrease,format=yuva420p,pad=${scaleW}:${scaleH}:(ow-iw)/2:(oh-ih)/2:color=black@0.0,setsar=1[_src]`;
+
   const filterGraph = [
-    `[0:v]scale=${scaleW}:${scaleH}:force_original_aspect_ratio=decrease,format=yuva420p,pad=${scaleW}:${scaleH}:(ow-iw)/2:(oh-ih)/2:color=black@0.0,setsar=1[_src]`,
+    videoSrcFilter,
     `[3:v]format=rgba,scale=${scaleW}:${scaleH}[_bg]`,
     `[1:v][_bg]overlay=0:0:format=auto[_base]`,
     `[_base][_src]overlay=0:0:eof_action=pass[_composed]`,
@@ -925,6 +943,7 @@ export function stopStream(streamId: string) {
   sendStatus(streamId, "idle");
   broadcastStream(streamId, "chat_clear", {});
   sendLog(streamId, "Stream stopped");
+  streamLogBuffers.delete(streamId);
   logger.info({ streamId }, `Stream stopped`);
 }
 

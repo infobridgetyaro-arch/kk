@@ -12,7 +12,7 @@ import {
   Play, Square, RotateCcw, Trash2, ChevronDown, ChevronUp,
   Volume2, VolumeX, Monitor, Smartphone, Settings2, Terminal,
   Video, Camera, Radio, Info, Wifi, Usb, HelpCircle, Youtube,
-  Link2, Copy, Check, BarChart2,
+  Link2, Copy, Check, BarChart2, Loader2,
 } from "lucide-react";
 import { SiTiktok } from "react-icons/si";
 import type { StreamConfig } from "@/types/schema";
@@ -43,6 +43,7 @@ interface StreamCardProps {
   onUpdate: (id: string, data: Partial<StreamConfig>) => void;
   onToggleMute: (id: string) => void;
   index: number;
+  isStarting?: boolean;
 }
 
 const statusConfig = {
@@ -261,6 +262,7 @@ function canStart(stream: StreamConfig): boolean {
 export function StreamCard({
   stream, logs, stats, chatMessages,
   onStart, onStop, onRestart, onDelete, onUpdate, onToggleMute, index,
+  isStarting = false,
 }: StreamCardProps) {
   const [settingsOpen, setSettingsOpen] = useState(true);
   const [logsOpen, setLogsOpen] = useState(true);
@@ -562,11 +564,14 @@ export function StreamCard({
             {!isActive ? (
               <Button
                 onClick={() => onStart(stream.id)}
-                disabled={!canStart(stream)}
+                disabled={!canStart(stream) || isStarting}
                 data-testid={`button-start-${stream.id}`}
               >
-                <Play className="w-4 h-4 mr-2" />
-                Start
+                {isStarting ? (
+                  <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Starting…</>
+                ) : (
+                  <><Play className="w-4 h-4 mr-2" />Start</>
+                )}
               </Button>
             ) : (
               <>

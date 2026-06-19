@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { Play, Square, Coffee } from "lucide-react";
 
-const STYLE_NAMES = ["Countdown", "Wave", "Glass", "Neon", "Minimal"] as const;
+const STYLE_NAMES = ["Video", "Countdown", "Wave", "Glass", "Neon", "Minimal"] as const;
 type BreakStyle = typeof STYLE_NAMES[number];
 
 function useCountdown(active: boolean, initialSeconds: number) {
@@ -297,6 +297,19 @@ export function BreakPanel({ bs, localUpdate, goLive, cancelGoLive, stopOverlay,
 
   const renderPreview = () => {
     switch (currentStyle) {
+      case "Video": return (
+        <div style={{
+          borderRadius: 10, overflow: "hidden", background: "#000",
+          width: "100%", aspectRatio: "16/9", display: "flex", flexDirection: "column",
+          alignItems: "center", justifyContent: "center", gap: 8,
+          border: "1px solid rgba(255,255,255,0.08)",
+        }}>
+          <div style={{ fontSize: 32 }}>▶</div>
+          <div style={{ fontSize: 11, color: "rgba(255,255,255,0.5)" }}>
+            {bs.breakVideoUrl ? "Break video will fill screen" : "Upload a video above to use this style"}
+          </div>
+        </div>
+      );
       case "Wave":    return <WaveBreak    text={bs.breakText} active={isActive} />;
       case "Glass":   return <GlassBreak   text={bs.breakText} active={isActive} />;
       case "Neon":    return <NeonBreak    text={bs.breakText} active={isActive} />;
